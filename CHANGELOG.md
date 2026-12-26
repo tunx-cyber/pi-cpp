@@ -2,6 +2,24 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式（无版本号，按日期记录）。
 
+## 2026-12-26（六）统一 HTTP 和 TLS 网络层
+
+### 变更
+
+- 模型列表、流式对话、`web_fetch` 和 `web_search` 共用 POSIX socket 实现的 HTTP/1.1 客户端。移除 libcurl 依赖，TLS 使用 OpenSSL ≥ 1.1.1，网页解压可选用 zlib。
+- HTTP 客户端工厂从 `pi::make_curl_http_client` 迁到 `pi::net::make_http_client`，头文件为 `pi/net/http_client.h`。`UniqueFd` 移至 `pi/util/unique_fd.h`。
+- 流式对话支持 `onResponse` 回调。API 默认限制跨来源重定向，所有请求拒绝 HTTPS 降级。
+
+### 修复
+
+- 初始化工具调用中的指针，未打开的会话存储拒绝写入。调整时间戳缓冲区以容纳格式化输出。
+- REPL 检查事件管道的创建和配置结果，构造失败时自动关闭已打开的描述符。
+
+### 测试
+
+- 合并本地 HTTP 与 SSE 测试服务器。新增 HTTP 报文解析、重定向与鉴权、压缩上限、请求取消、联网搜索和会话写入测试。
+- CTest 检测到 Python ≥ 3.8 和 openssl 命令时，使用临时证书测试 TLS 校验与流式对话。
+
 ## 2026-12-26（六）合并 AI 模块的头文件和模型查询逻辑
 
 ### 变更

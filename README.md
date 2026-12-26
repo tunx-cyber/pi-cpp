@@ -12,7 +12,18 @@ pi（TypeScript 终端 Agent）的 C++ 移植版。最核心的 agent 功能：�
 
 ## 构建
 
-依赖：CMake ≥ 3.16、Ninja、clang、libcurl。googletest 由 FetchContent 自动下载；nlohmann-json、stb 已 vendor 在 `third_party/`（纯 header，无需下载）；工具参数 JSON Schema 校验为项目内置轻量实现（不依赖 valijson）。
+构建需要 CMake ≥ 3.16、支持 C++17 的编译器和 OpenSSL ≥ 1.1.1。以下命令使用 Ninja。安装 zlib 可让 `web_fetch` 解压 gzip 和 deflate，缺少 zlib 时客户端请求未压缩的正文。
+
+```bash
+# Ubuntu / Debian
+sudo apt-get install build-essential cmake ninja-build libssl-dev ca-certificates zlib1g-dev
+
+# macOS
+brew install cmake ninja openssl@3
+export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+```
+
+默认构建通过 FetchContent 下载 GoogleTest。只构建终端程序时可加 `-DBUILD_TESTING=OFF`。nlohmann-json 和 stb 随项目放在 `third_party/`。
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -58,6 +69,8 @@ echo "hello" | ./build/picpp
 | `PI_SYSTEM_PROMPT` | 覆盖内置 base 系统提示词 | 内置 |
 | `PI_THEME` | 主题：`default` / `mono` | `default` |
 
+网络层使用 HTTP/1.1，HTTPS 由 OpenSSL 校验证书链和主机名。私有 CA 可通过进程环境变量 `SSL_CERT_FILE` 指定。代理配置也从进程环境读取，支持 `http_proxy`、`https_proxy`、`all_proxy`、`no_proxy` 及对应大写形式。代理地址可写成 `http://host:port`，HTTPS 请求通过 CONNECT 建立隧道。当前支持无需鉴权的 HTTP 代理，`localhost`、`127.0.0.0/8` 和 `::1` 直连。
+
 启动时会向端点 `GET /models` 校验配置的模型：不在列表里（换了端点/key、或恢复的旧会话）就自动切到端点里第一个**对话**模型（跳过 `*-asr`、`*-tts-*`、embedding 等条目）并打印提示。交互模式启动行会显示 `模型：<id>（<端点>）`。
 
 `/model` 与 `/thinking` 的切换只影响**当前会话**（记录写进会话 JSONL，`--resume` 时恢复），不再持久化到任何配置文件；想改默认值就改上面的环境变量。
@@ -88,14 +101,15 @@ REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /im
 
 ## 架构
 
-分层镜像 pi：`ai → agent → harness → app(REPL)`，每层只依赖下一层。完整技术细节（wire 协议、并发模型、会话格式、与 pi 的映射、测试策略）见 [docs/TECHNICAL.md](docs/TECHNICAL.md)。
+主调用链为 `app(REPL) → harness → agent → ai`。`ai` 和应用层的联网工具共用 `net`。完整技术细节（wire 协议、并发模型、会话格式、与 pi 的映射、测试策略）见 [docs/TECHNICAL.md](docs/TECHNICAL.md)。
 
 ```
 include/pi/
+├── net/      socket.h 管理 TCP 和 TLS，http_client.h 提供 HTTP/1.1 请求与流式回调
 ├── ai/       types.h 定义消息、工具、模型信息和流式事件
 │             model_registry.h 提供内置模型元数据、同族能力推断和 GET /models
 │             transport_adapter.h 声明传输接口、OpenAI 适配器及其工厂
-│             openai_mini.h 提供轻量 OpenAI 客户端和 libcurl 客户端工厂
+│             openai_mini.h 提供轻量 OpenAI 客户端
 │             sse_parser.h 解析 SSE 帧，json_util.h 容错解析 JSON
 ├── agent/    Agent（prompt/steer/abort/reset/subscribe/waitForIdle）
 │             agent_loop（双队列注入时机、串/并行工具批次、钩子、terminate 语义）
@@ -113,7 +127,9 @@ include/pi/
 ## 测试
 
 ```bash
-./build/pi_tests                # 真实联网用例默认跳过
+# 默认跳过公网请求。检测到 Python ≥ 3.8 和 openssl 命令时还会运行本地 TLS 集成测试。
+ctest --test-dir build --output-on-failure
+PI_LIVE_NET_TESTS=1 ./build/pi_tests --gtest_filter=CodingToolsTest.WebFetchLiveInternet
 # ThreadSanitizer（可复用已下载的 googletest，见 docs/TECHNICAL.md §11）
 cmake -S . -B build-tsan -G Ninja -DPI_SANITIZER=thread
 cmake --build build-tsan && ./build-tsan/pi_tests
@@ -127,7 +143,7 @@ python3 -m pip install clang-format==18.1.8
 python3 scripts/check_format.py
 ```
 
-测试对照 pi 的 vitest 套件：`sse_parser_test`、`transport_test`（fake SSE server + 录制 fixture）、`agent_loop_test`（脚本化 transport）、`session_test`/`compaction_test`/`skills_test`/`templates_test`、`subagent_tool_test`。
+测试对照 pi 的 vitest 套件：`sse_parser_test`、`transport_test`（本地 HTTP 服务器回放 SSE 帧）、`agent_loop_test`（脚本化 transport）、`session_test`/`compaction_test`/`skills_test`/`templates_test`、`subagent_tool_test`。
 
 ## 里程碑状态
 

@@ -4,30 +4,31 @@ pi（TypeScript 终端 Agent）的 C++17 移植版。本文档描述代码实现
 
 ## 1. 总体架构
 
-分层严格镜像 pi，每层只依赖下一层：
+模型请求沿以下调用链执行。`web_fetch` 与 `web_search` 也直接复用 `net`。
 
 ```
-app(REPL)  →  harness  →  agent  →  ai
+app(REPL)  →  harness  →  agent  →  ai  →  net
 ```
 
 ```
 pi-cpp/
 ├── include/pi/
+│   ├── net/      POSIX socket、OpenSSL、HTTP/1.1 和回调接口
 │   ├── ai/       类型、事件、模型表、/models 列表、SSE 解析、TransportAdapter 接口、openai 轻量客户端传输
 │   ├── agent/    Agent 状态机、agent 循环、双队列、schema 校验、子 agent 工具
 │   ├── harness/  会话(JSONL)、压缩、skills、模板、env(POSIX)、AgentHarness
 │   └── app/      settings、图片、slash 命令、REPL、AgentSession
 ├── src/          按层组织的实现（只放 .cpp，头文件一律进 include/）
 ├── apps/repl/main.cpp  薄入口（交互 REPL / 管道一次性对话）
-└── tests/        googletest 单测 + test_utils（fake SSE server、脚本化 transport）
+└── tests/        googletest 单测 + test_utils（本地 HTTP 服务器、脚本化 transport）
 ```
 
 核心设计约束：
 
-1. **`TransportAdapter` 是唯一知道 HTTP/SSE 协议的层**。上层全是接口与数据；用户自己的协议库在此对接，内置轻量 openai 客户端实现为默认适配器。
+1. **`TransportAdapter` 向 agent 提供模型事件**。默认适配器通过轻量 OpenAI 客户端处理请求和 SSE，底层 HTTP 交给 `pi::net`。
 2. **事件是普通 struct + `std::function` sink**。`stream_chat` 同步阻塞地驱动事件流，上层通过 sink 消费。
 3. **`stream_chat`** 正常完成时发出 `Done`（`stopReason=stop/length/toolUse`）。请求失败或取消时发出 `Error`，并通过 `stopReason` 和 `errorMessage` 报告原因。
-4. **阻塞为主，线程只出现在 pi 有并发的地方**：工具执行（每批最多 8 个工作线程）、子 agent（父工具线程内联）、UI 事件泵。
+4. **调用方同步等待结果**。工具批次最多使用 8 个工作线程，子 agent 在父工具线程内联运行。UI 事件泵和主机名解析使用独立线程。
 
 ## 2. ai 层
 
@@ -104,11 +105,15 @@ class TransportAdapter {
 - 无法解析的 chunk 计入 `malformedChunks`，流无 finish_reason 终止时并入最终错误信息（便于排查损坏流）；
 - 流结束后按 block 顺序发 end 事件（thinking_end → toolcall_end → text_end），再检查 abort/error/无 finish_reason 三种后置条件，发 done。
 
-`openai_mini.h` 声明 HTTP 接口和 `make_curl_http_client` 工厂。`curl_http_client.cpp` 封装 libcurl，负责中止请求和保留错误响应。HTTP 失败、模型列表错误和流内错误共用 `openai::extract_error_message`。
+### 2.6 共享网络层（pi/net）
 
-- write_callback 检查 abort atomic → 返回 0 → curl 以 `CURLE_WRITE_ERROR` 中止传输；
-- 流式模式（`collect_body=false`）下仍收集 ≥400 状态码的错误响应体，保证 `throw_api_error` 带出服务端 message（如 "bad request"）；
-- 自持 `curl_global_init`（轻量客户端不自行初始化 libcurl）。
+`net::make_http_client(signal)` 返回同步的 `HttpClient`。每次请求使用独立连接。模型列表、流式对话、`web_fetch`、`web_search` 都走同一实现，单测可以注入自己的 `HttpClient`。OpenAI 客户端继续暴露原有 HTTP 类型的别名。
+
+- `socket.cpp` 通过非阻塞 POSIX socket 和 `poll` 处理 IPv4、IPv6、部分读写和中断。连接阶段默认限时 10 秒，包含 DNS、代理 CONNECT 和 TLS 握手。总时限覆盖所有重定向。等待期间每隔至多 50 ms 检查一次取消标志。系统 `getaddrinfo` 无法立即取消，调用方可提前返回，后台查询仅持有参数副本，最多允许 16 个同时解析。
+- HTTPS 使用 OpenSSL，最低 TLS 1.2。域名设置 SNI 并校验主机名，IP 字面量按证书中的 IP 校验。信任根使用 OpenSSL 默认路径。通过 HTTP 代理时，客户端在隧道内完成 TLS 校验后才发送鉴权头。
+- `http_client.cpp` 支持 GET、HEAD 和 POST。解析器跳过临时响应，按 Content-Length、chunked 或连接关闭读取正文。每行最多 8 KiB，每组响应头最多 64 KiB。冲突的长度字段、非法分块和截断的定长或分块响应都会导致请求失败。
+- 在处理最终响应的正文前，`onResponse` 收到状态码和名称已转小写的响应头。成功的流式对话通过 `on_chunk` 增量交给 `SseParser`。即使 `collect_body=false`，HTTP 4xx/5xx 仍保留错误正文供 `openai::extract_error_message` 解析。默认缓冲上限为 16 MiB，`web_search` 上限为 5 MiB，`web_fetch` 按 `max_chars` 的四倍限制解压后字节数。
+- 模型请求最多跟随 5 次同源跳转。`web_fetch` 可跨来源跳转，跨来源时仅转发调用方的 Accept 和 User-Agent。`web_search` 禁用跳转。客户端拒绝 HTTPS 降级和跨来源转发 POST 正文。
 
 ## 3. agent 层
 
@@ -324,23 +329,25 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 
 | 测试 | 手法 | 对照 |
 |---|---|---|
+| http_client_test | 本地原始报文、截断、重定向、代理、解压、取消和回调异常 | HTTP/1.1 |
+| tls_test.py | 临时证书与本地 HTTPS 服务，通过真实 CLI 验证流式对话和证书拒绝路径 | TLS、SSE |
 | model_registry_test | 检查内置元数据、同族推断、通用默认值和远端列表 | GET /models |
 | openai_mini_test | 模拟 HTTP 分块响应，检查事件字段、尾帧和提前停止 | SSE 回调 |
 | sse_parser_test | 分帧/CRLF/多行/增量/注释 | — |
-| transport_test | **fake_sse_server**（POSIX socket，脚本化 SSE 帧 + 逐帧延迟）+ 请求体断言 | openai-completions wire 格式 |
+| transport_test | **fake_http_server**（POSIX socket，脚本化 SSE 帧 + 逐帧延迟）+ 请求体断言 | openai-completions wire 格式 |
 | agent_loop_test | **ScriptedTransport**（按序回放脚本回合） | agent-loop.test.ts 场景（事件序列、并行/串行、terminate、steer、abort） |
 | session_test | 真实临时目录 round-trip | jsonl-storage/session 行为 |
 | compaction_test | 纯函数（估算/切点/文件操作） | compaction.test.ts 核心 |
 | skills_test / templates_test | 临时目录加载 + 占位符替换 | skills/prompt-templates 行为 |
 | subagent_tool_test | 脚本化 transport + 真实线程 | 嵌套/轮次/深度/abort 链 |
 
-测试设施：`tests/test_utils/fake_sse_server.h`（脚本/处理器双模式、请求记录）、`tests/test_utils/scripted_transport.h`。
+测试设施：`tests/test_utils/fake_http_server.h`（原始 HTTP 报文、脚本化 SSE、动态处理器与请求记录）、`tests/test_utils/scripted_transport.h`。
 
 ## 10. 已知裁剪与差异
 
 0. **平台范围**：macOS 与 Linux（POSIX）。Windows 原生不支持——REPL（termios/poll）与 Shell（fork/exec、/bin/sh）依赖 POSIX，Windows 用户请用 WSL；`FileSystem`/`Shell` 已是接口（env.h），未来若需原生 Windows 支持可新增 `WindowsShell`/Console 后端而不动上层。
 1. **单 provider**：仅 OpenAI-completions wire（deepseek 端点），无 OAuth/浏览器代理/多 provider/图片生成。
-2. **内置 OpenAI 客户端**（`src/ai/openai_mini.cpp`）使用 libcurl 和 `SseParser`，通过请求与消息的 `extra` 字段传递 DeepSeek 的推理参数。
+2. **内置 OpenAI 客户端**（`src/ai/openai_mini.cpp`）使用 `net::HttpClient` 和 `SseParser`，通过请求与消息的 `extra` 字段传递 DeepSeek 的推理参数。
 3. **AgentHarness 裁剪**：无完整事件 hook 系统（before_agent_start/before_provider_request 等），保留消息持久化 + 手动压缩 + 模型/thinking 恢复。
 4. **REPL 简化**：无补全/历史；流式期间不缓冲普通字符（只接受 Enter=steer / Esc / Ctrl+C）。
 5. **compaction 简化**：只有手动压缩；split-turn 的 turn-prefix 摘要复用主摘要生成函数；无 branch summarization。
@@ -392,13 +399,13 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 |---|---|
 | 内置模型 | `src/ai/model_registry.cpp` 的 `models()`（只读表，没有运行时注册） |
 | 端点兼容 | `src/ai/openai_transport.cpp` 的 `is_deepseek`（只有 DeepSeek/通用两类，新增 provider 时再加分支并补测试） |
-| 编码工具 | `src/app/commands.cpp` 的 `make_coding_tools`（schema 由内置 JSON Schema 校验器自动校验；`executionMode=Sequential` 可强制串行）。web_fetch 走 libcurl，详见 §12.1 第 7 条契约 |
+| 编码工具 | `src/app/commands.cpp` 的 `make_coding_tools`（schema 由内置 JSON Schema 校验器自动校验；`executionMode=Sequential` 可强制串行）。web_fetch 和 web_search 复用网络层，详见 §12.1 第 7 条契约 |
 | slash 命令 | `src/app/repl_commands.cpp` 的 `handle_command`（按现有 if 链追加）；用户模板放 `~/.pi-cpp/templates/<name>.md` |
 | 会话 JSONL 格式 | `src/harness/session.cpp`（version-3 头部；格式变更必须兼容旧文件，`session_entry_from_json` 负责解析） |
 
 ### 12.3 提交前检查清单
 
-1. `cmake --build build && ./build/pi_tests` 全绿（真实联网用例默认跳过，`PI_LIVE_NET_TESTS=1` 启用）。
+1. `cmake --build build && ctest --test-dir build --output-on-failure` 全绿（真实联网用例默认跳过，`PI_LIVE_NET_TESTS=1` 启用）。
 2. REPL 交互改动（输入解码/渲染/退出路径）必须过 pty 冒烟：菜单唤起与 ↑/↓ 选择、Tab 补全、`/model` 选择器（↑/↓/Enter/Esc）、Shift+Enter/Ctrl+J 多行、空闲 Ctrl+C 干净退出（见 `tests/` 之外的手动清单，pty 脚本驱动）。
 2. 涉及并发/线程改动：跑一遍 tsan（见 §11）。
 3. `clang-format -i` 改动的文件。
@@ -407,7 +414,7 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 ### 12.4 资源和失败边界
 
 - `src/harness/posix_shell.cpp` 独立负责进程执行；管道由 `UniqueFd` 管理，子进程由作用域守卫终止和回收。fork 后的子进程只调用 async-signal-safe 操作，工作目录/exec 失败经专用管道报告。取消、超时和输出回调异常均释放描述符。
-- `src/ai/curl_http_client.cpp` 管理 HTTP 资源。C 回调捕获异常、返回失败码；`curl_easy_perform` 返回后再在 C++ 层传播。SSE 解析统一使用 `pi::SseParser`。
+- `src/net/socket.cpp` 通过 `UniqueFd` 和 OpenSSL 智能指针管理连接。同步回调抛异常时，HTTP 客户端释放连接并向调用方传播异常。SSE 解析统一使用 `pi::SseParser`。
 - `Agent` 在所有退出路径恢复 idle 并通知等待者。同一事件继续通知其余监听器后再报告首个监听器异常；失败事件的监听器再次抛错时，异常传播给调用者。
 - `AgentHarness` 检查消息和配置的持久化结果。配置写入失败不会改变运行配置；消息写入失败会报告运行错误，不宣称已保存。手动压缩失败会通过 `/compact` 的返回值报告给用户。
 - REPL 命令错误显示在终端，运行作用域保证恢复终端设置；非交互入口捕获异常并以非零状态退出。
