@@ -36,7 +36,7 @@ jobs:
         run: cmake --build build
 
       - name: 单测
-        run: ./build/pi_tests
+        run: ctest --test-dir build --output-on-failure
 
   tsan:
     name: ThreadSanitizer（${{ matrix.os }}）
