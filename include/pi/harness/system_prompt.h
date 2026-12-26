@@ -2,7 +2,7 @@
 
 #include <string>
 
-#include "pi/harness/types.h"
+#include "pi/harness/skills.h"
 
 namespace pi
 {

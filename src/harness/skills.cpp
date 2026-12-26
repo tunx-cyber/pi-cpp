@@ -4,6 +4,8 @@
 #include <map>
 #include <sstream>
 
+#include "pi/harness/env.h"
+
 namespace pi
 {
 

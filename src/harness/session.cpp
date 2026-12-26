@@ -1,11 +1,13 @@
 #include "pi/harness/session.h"
 
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 
 #include <set>
 #include <sstream>
 
+#include "pi/harness/env.h"
 #include "pi/harness/uuid.h"
 
 namespace pi

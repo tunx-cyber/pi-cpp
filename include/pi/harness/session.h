@@ -7,10 +7,13 @@
 #include <string>
 #include <vector>
 
-#include "pi/harness/types.h"
+#include "pi/harness/session_types.h"
+#include "pi/util/result.h"
 
 namespace pi
 {
+
+class FileSystem;
 
 /** 会话条目 ↔ wire JSON（镜像 pi 的 JSONL 格式）。解析失败抛 SessionError。 */
 Json session_entry_to_json(const SessionTreeEntry& entry);

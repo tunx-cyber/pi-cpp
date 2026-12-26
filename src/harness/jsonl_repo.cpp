@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "pi/harness/env.h"
 #include "pi/harness/uuid.h"
 
 namespace pi

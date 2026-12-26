@@ -3,10 +3,19 @@
 #include <string>
 #include <vector>
 
-#include "pi/harness/types.h"
-
 namespace pi
 {
+
+class FileSystem;
+
+struct Skill
+{
+    std::string name;
+    std::string description;
+    std::string content;
+    std::string filePath;
+    bool disableModelInvocation = false;
+};
 
 struct SkillDiagnostic
 {

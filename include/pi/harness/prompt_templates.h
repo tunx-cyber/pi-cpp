@@ -3,10 +3,17 @@
 #include <string>
 #include <vector>
 
-#include "pi/harness/types.h"
-
 namespace pi
 {
+
+class FileSystem;
+
+struct PromptTemplate
+{
+    std::string name;
+    std::string description;
+    std::string content;
+};
 
 struct PromptTemplateDiagnostic
 {

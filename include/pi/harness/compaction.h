@@ -1,14 +1,65 @@
 #pragma once
 
+#include <atomic>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "pi/ai/transport_adapter.h"
-#include "pi/harness/types.h"
+#include "pi/harness/session_types.h"
+#include "pi/util/result.h"
 
 namespace pi
 {
+
+enum class CompactionErrorCode
+{
+    Aborted,
+    SummarizationFailed,
+    InvalidSession,
+    Unknown
+};
+
+struct CompactionError
+{
+    CompactionErrorCode code = CompactionErrorCode::Unknown;
+    std::string message;
+};
+
+struct CompactionSettings
+{
+    int64_t reserveTokens = 16384;
+    int64_t keepRecentTokens = 20000;
+};
+
+struct FileOperations
+{
+    std::set<std::string> read;
+    std::set<std::string> written;
+    std::set<std::string> edited;
+};
+
+struct CompactionPreparation
+{
+    std::string firstKeptEntryId;
+    std::vector<AgentMessage> messagesToSummarize;
+    std::vector<AgentMessage> turnPrefixMessages;
+    bool isSplitTurn = false;
+    int64_t tokensBefore = 0;
+    std::string previousSummary;
+    FileOperations fileOps;
+    CompactionSettings settings;
+};
+
+struct CompactionResult
+{
+    std::string summary;
+    std::string firstKeptEntryId;
+    int64_t tokensBefore = 0;
+    Json details = Json::object();
+};
 
 // 消息摘要前缀/后缀（镜像 pi 的 messages.ts）
 inline constexpr const char* kCompactionSummaryPrefix =

@@ -5,13 +5,14 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pi/agent/agent.h"
 #include "pi/ai/types.h"
 #include "pi/harness/compaction.h"
 #include "pi/harness/session.h"
-#include "pi/harness/types.h"
+#include "pi/harness/skills.h"
 
 namespace pi
 {
@@ -30,7 +31,7 @@ struct AgentHarnessOptions
 };
 
 /**
- * Agent + Session 装配：消息持久化、自动压缩、模型/thinking 恢复。
+ * Agent + Session 装配：消息持久化、手动压缩、模型/thinking 恢复。
  * 镜像 pi 的 AgentHarness（裁剪版）。
  */
 class AgentHarness
