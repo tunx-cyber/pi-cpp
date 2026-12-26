@@ -53,6 +53,7 @@ if(BUILD_TESTING)
 endif()
 find_package(CURL REQUIRED)
 find_package(OpenSSL 1.1.1 REQUIRED)
+find_package(ZLIB QUIET)
 find_package(Threads REQUIRED)
 
 # 下载并配置测试依赖
@@ -63,6 +64,7 @@ endif()
 # ============ pi_core：net + ai + agent + harness 静态库 ============
 set(PI_CORE_SOURCES
   src/net/socket.cpp
+  src/net/http_client.cpp
   src/ai/sse_parser.cpp
   src/ai/json_util.cpp
   src/ai/model_registry.cpp
@@ -91,6 +93,10 @@ target_link_libraries(pi_core PUBLIC
   CURL::libcurl Threads::Threads
   PRIVATE OpenSSL::SSL OpenSSL::Crypto pi_build_options
 )
+if(ZLIB_FOUND)
+  target_link_libraries(pi_core PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(pi_core PRIVATE PI_HAVE_ZLIB=1)
+endif()
 # vendored nlohmann/json（见 third_party/nlohmann_json/README.md）
 target_include_directories(pi_core SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann_json)
 
@@ -119,6 +125,7 @@ if(BUILD_TESTING)
     tests/ai/transport_test.cpp
     tests/ai/openai_mini_test.cpp
     tests/ai/curl_http_client_test.cpp
+    tests/net/http_client_test.cpp
     tests/agent/pending_queue_test.cpp
     tests/agent/agent_loop_test.cpp
     tests/agent/json_schema_test.cpp
@@ -146,6 +153,9 @@ if(BUILD_TESTING)
 
   add_executable(pi_tests ${PI_TEST_SOURCES})
   target_include_directories(pi_tests PRIVATE tests)
+  if(ZLIB_FOUND)
+    target_compile_definitions(pi_tests PRIVATE PI_HAVE_ZLIB=1)
+  endif()
   target_link_libraries(pi_tests PRIVATE pi_core gtest_main pi_build_options)
 
   enable_testing()
