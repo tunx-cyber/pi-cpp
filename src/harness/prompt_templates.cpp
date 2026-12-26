@@ -17,7 +17,7 @@ std::string basename_without_md(const std::string& path)
     if (name.size() > 3 && (name.compare(name.size() - 3, 3, ".md") == 0 ||
                             name.compare(name.size() - 3, 3, ".MD") == 0))
     {
-        name = name.substr(0, name.size() - 3);
+        name.resize(name.size() - 3);
     }
     return name;
 }

@@ -78,7 +78,7 @@ std::string endpoint_host(const std::string& url)
     }
     if (const auto slash = rest.find_first_of("/?#"); slash != std::string::npos)
     {
-        rest = rest.substr(0, slash);
+        rest.resize(slash);
     }
     if (const auto at = rest.rfind('@'); at != std::string::npos) rest = rest.substr(at + 1);
     if (!rest.empty() && rest.front() == '[')  // IPv6 字面量：[::1]:8080
@@ -86,7 +86,7 @@ std::string endpoint_host(const std::string& url)
         const auto close = rest.find(']');
         if (close != std::string::npos) return ascii_lower(rest.substr(0, close + 1));
     }
-    if (const auto colon = rest.find(':'); colon != std::string::npos) rest = rest.substr(0, colon);
+    if (const auto colon = rest.find(':'); colon != std::string::npos) rest.resize(colon);
     return ascii_lower(rest);
 }
 

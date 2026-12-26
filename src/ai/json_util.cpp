@@ -132,12 +132,12 @@ std::string repair_json(const std::string& json)
 
         if (ch == '\\')
         {
-            const char next = index + 1 < json.size() ? json[index + 1] : '\0';
             if (index + 1 >= json.size())
             {
                 repaired += "\\\\";
                 continue;
             }
+            const char next = json[index + 1];
             if (next == 'u')
             {
                 // 校验 \uXXXX 四字节十六进制

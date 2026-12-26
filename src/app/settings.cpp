@@ -44,7 +44,7 @@ std::map<std::string, std::string> load_env_file(const std::string& path)
         const size_t v_first = value.find_first_not_of(" \t");
         value = v_first == std::string::npos ? "" : value.substr(v_first);
         const size_t v_last = value.find_last_not_of(" \t\r");
-        value = value.substr(0, v_last + 1);
+        value.resize(v_last + 1);
         // 去掉配对引号
         if (value.size() >= 2 && ((value.front() == '"' && value.back() == '"') ||
                                   (value.front() == '\'' && value.back() == '\'')))
