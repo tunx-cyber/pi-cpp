@@ -102,6 +102,9 @@ target_include_directories(pi_core SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/thi
 # ============ pi_tools：内置编码工具 ============
 add_library(pi_tools STATIC
   src/tools/coding_tools.cpp
+  src/tools/workspace.cpp
+  src/tools/file_tools.cpp
+  src/tools/bash_tool.cpp
   src/tools/web_tools.cpp
 )
 target_link_libraries(pi_tools PUBLIC pi_core PRIVATE pi_build_options)
