@@ -28,6 +28,11 @@ struct SessionError
     std::string message;
 };
 
+inline SessionError session_error(SessionErrorCode code, std::string message)
+{
+    return {code, std::move(message)};
+}
+
 struct SessionTreeEntry
 {
     enum class Type

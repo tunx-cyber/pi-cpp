@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "pi/harness/env.h"
+#include "pi/harness/session_codec.h"
 #include "pi/harness/uuid.h"
 
 namespace pi
@@ -10,14 +11,6 @@ namespace pi
 
 namespace
 {
-
-SessionError session_error(SessionErrorCode code, const std::string& message)
-{
-    SessionError error;
-    error.code = code;
-    error.message = message;
-    return error;
-}
 
 std::string encode_cwd(const std::string& cwd)
 {

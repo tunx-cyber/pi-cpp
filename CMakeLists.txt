@@ -78,6 +78,7 @@ set(PI_CORE_SOURCES
   src/harness/posix_shell.cpp
   src/harness/uuid.cpp
   src/harness/session.cpp
+  src/harness/session_codec.cpp
   src/harness/jsonl_repo.cpp
   src/harness/compaction.cpp
   src/harness/skills.cpp
@@ -138,6 +139,7 @@ if(BUILD_TESTING)
     tests/agent/json_schema_test.cpp
     tests/agent/subagent_tool_test.cpp
     tests/harness/session_test.cpp
+    tests/harness/session_codec_test.cpp
     tests/harness/posix_shell_test.cpp
     tests/harness/agent_harness_test.cpp
     tests/harness/compaction_test.cpp

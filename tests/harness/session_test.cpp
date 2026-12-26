@@ -136,48 +136,6 @@ TEST_F(SessionTest, InvalidSessionFileRejected)
     EXPECT_FALSE(storage.ok);
 }
 
-TEST_F(SessionTest, MessageSerializationRoundTripAllBlockTypes)
-{
-    Message assistant;
-    assistant.role = Role::Assistant;
-    assistant.model = "m";
-    assistant.provider = "p";
-    assistant.api = "a";
-    assistant.stopReason = StopReason::ToolUse;
-    assistant.usage.input = 1;
-    assistant.usage.output = 2;
-    assistant.usage.cacheRead = 3;
-    assistant.usage.cacheWrite = 4;
-    assistant.usage.totalTokens = 10;
-
-    ContentBlock thinking;
-    thinking.type = BlockType::Thinking;
-    thinking.thinking = "deep thought";
-    thinking.thinkingSignature = "reasoning_content";
-    ContentBlock call;
-    call.type = BlockType::ToolCall;
-    call.id = "call_1";
-    call.name = "bash";
-    call.arguments = Json{{"command", "ls -la"}};
-    ContentBlock text;
-    text.type = BlockType::Text;
-    text.text = "text here";
-    assistant.content = {thinking, call, text};
-
-    const Json wire = message_to_session_json(assistant);
-    const Message restored = message_from_session_json(wire);
-
-    EXPECT_EQ(restored.stopReason, StopReason::ToolUse);
-    ASSERT_EQ(restored.content.size(), 3u);
-    EXPECT_EQ(restored.content[0].type, BlockType::Thinking);
-    EXPECT_EQ(restored.content[0].thinking, "deep thought");
-    EXPECT_EQ(restored.content[1].type, BlockType::ToolCall);
-    EXPECT_EQ(restored.content[1].arguments["command"], "ls -la");
-    EXPECT_EQ(restored.content[2].type, BlockType::Text);
-    EXPECT_EQ(restored.usage.input, 1);
-    EXPECT_EQ(restored.usage.totalTokens, 10);
-}
-
 TEST_F(SessionTest, RepoCreateUsesCwdEncoding)
 {
     JsonlSessionRepo repo(*fs_, root_ + "/sessions");
