@@ -51,8 +51,8 @@ if(BUILD_TESTING)
     GIT_PROGRESS   TRUE
   )
 endif()
-# 查找系统 libcurl（内置 OpenAI 客户端的 HTTP 传输依赖）
 find_package(CURL REQUIRED)
+find_package(OpenSSL 1.1.1 REQUIRED)
 find_package(Threads REQUIRED)
 
 # 下载并配置测试依赖
@@ -60,8 +60,9 @@ if(BUILD_TESTING)
   FetchContent_MakeAvailable(googletest)
 endif()
 
-# ============ pi_core：ai + agent + harness 静态库 ============
+# ============ pi_core：net + ai + agent + harness 静态库 ============
 set(PI_CORE_SOURCES
+  src/net/socket.cpp
   src/ai/sse_parser.cpp
   src/ai/json_util.cpp
   src/ai/model_registry.cpp
@@ -88,7 +89,7 @@ add_library(pi_core STATIC ${PI_CORE_SOURCES})
 target_include_directories(pi_core PUBLIC include)
 target_link_libraries(pi_core PUBLIC
   CURL::libcurl Threads::Threads
-  PRIVATE pi_build_options
+  PRIVATE OpenSSL::SSL OpenSSL::Crypto pi_build_options
 )
 # vendored nlohmann/json（见 third_party/nlohmann_json/README.md）
 target_include_directories(pi_core SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann_json)
