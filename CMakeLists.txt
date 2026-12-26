@@ -141,6 +141,7 @@ if(BUILD_TESTING)
     tests/net/http_client_test.cpp
     tests/agent/pending_queue_test.cpp
     tests/agent/agent_loop_test.cpp
+    tests/agent/tool_executor_test.cpp
     tests/agent/json_schema_test.cpp
     tests/agent/subagent_tool_test.cpp
     tests/harness/session_test.cpp

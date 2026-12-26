@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 
 #include "pi/agent/json_schema.h"
 #include "pi/util/scope_exit.h"
@@ -32,52 +34,93 @@ constexpr int kMaxConcurrentTools = 8;
 
 struct PreparedToolCall
 {
-    const ContentBlock* toolCall = nullptr;
-    const AgentTool* tool = nullptr;
-    Json args;
+    const ContentBlock& call;
+    const AgentTool* tool;
+    std::optional<std::string> error;
 };
 
-struct FinalizedToolCallOutcome
+struct ToolOutcome
 {
-    const ContentBlock* toolCall = nullptr;
     ToolResult result;
     bool isError = false;
 };
 
-ToolResult create_error_tool_result(const std::string& message)
+ToolOutcome tool_error(const std::string& message)
 {
     ToolResult result;
-    ContentBlock block;
-    block.type = BlockType::Text;
-    block.text = message;
-    result.content.push_back(std::move(block));
-    return result;
+    result.content.emplace_back().text = message;
+    return {std::move(result), true};
 }
 
-bool should_terminate_tool_batch(const std::vector<FinalizedToolCallOutcome>& finalized)
+PreparedToolCall prepare_tool_call(const std::vector<AgentTool>& tools, const ContentBlock& call,
+                                   const AgentEventSink& emit)
 {
-    if (finalized.empty()) return false;
-    for (const auto& outcome : finalized)
+    AgentEvent start;
+    start.type = AgentEvent::Type::ToolExecutionStart;
+    start.toolCallId = call.id;
+    start.toolName = call.name;
+    start.args = call.arguments;
+    emit(start);
+
+    for (const auto& tool : tools)
     {
-        if (!outcome.result.terminate) return false;
+        if (!tool_names_equal(tool.name, call.name)) continue;
+        try
+        {
+            return {call, &tool, validate_tool_args(tool, call.arguments)};
+        }
+        catch (const std::exception& error)
+        {
+            return {call, nullptr, error.what()};
+        }
     }
-    return true;
+    return {call, nullptr, "Tool " + call.name + " not found"};
 }
 
-Message create_tool_result_message(const FinalizedToolCallOutcome& finalized)
+ToolOutcome execute_prepared(const PreparedToolCall& prepared,
+                             const std::shared_ptr<std::atomic<bool>>& signal)
 {
-    Message message;
+    if (prepared.error) return tool_error(*prepared.error);
+    if (signal && signal->load()) return tool_error("Operation aborted");
+    try
+    {
+        const auto& call = prepared.call;
+        return {prepared.tool->execute(call.id, call.arguments, signal), false};
+    }
+    catch (const std::exception& error)
+    {
+        return tool_error(error.what());
+    }
+    catch (...)
+    {
+        return tool_error("Unknown tool exception");
+    }
+}
+
+void emit_tool_end(const ContentBlock& call, const ToolOutcome& outcome, const AgentEventSink& emit)
+{
+    AgentEvent end;
+    end.type = AgentEvent::Type::ToolExecutionEnd;
+    end.toolCallId = call.id;
+    end.toolName = call.name;
+    end.args = call.arguments;
+    end.result = outcome.result;
+    end.isError = outcome.isError;
+    emit(end);
+}
+
+void append_tool_result(ExecutedToolBatch& batch, const ContentBlock& call, ToolOutcome&& outcome,
+                        const AgentEventSink& emit)
+{
+    batch.terminate = (batch.messages.empty() || batch.terminate) && outcome.result.terminate;
+    auto& message = batch.messages.emplace_back();
     message.role = Role::ToolResult;
-    message.toolCallId = finalized.toolCall->id;
-    message.toolName = finalized.toolCall->name;
-    message.content = finalized.result.content;
-    message.details = finalized.result.details;
-    message.isError = finalized.isError;
-    return message;
-}
+    message.toolCallId = call.id;
+    message.toolName = call.name;
+    message.content = std::move(outcome.result.content);
+    message.details = std::move(outcome.result.details);
+    message.isError = outcome.isError;
 
-void emit_tool_result_message(const Message& message, const AgentEventSink& emit)
-{
     AgentEvent start;
     start.type = AgentEvent::Type::MessageStart;
     start.message = message;
@@ -86,53 +129,6 @@ void emit_tool_result_message(const Message& message, const AgentEventSink& emit
     end.type = AgentEvent::Type::MessageEnd;
     end.message = message;
     emit(end);
-}
-
-/** 工具调用准备（preflight）：查工具 + schema 校验。失败返回 immediate outcome。 */
-struct PreparationResult
-{
-    bool immediate = false;
-    ToolResult result;
-    bool isError = false;
-    PreparedToolCall prepared;
-};
-
-PreparationResult prepare_tool_call(const std::vector<AgentTool>& tools,
-                                    const ContentBlock& tool_call,
-                                    const std::shared_ptr<std::atomic<bool>>& signal)
-{
-    const AgentTool* tool = nullptr;
-    for (const auto& t : tools)
-    {
-        if (tool_names_equal(t.name, tool_call.name))
-        {
-            tool = &t;
-            break;
-        }
-    }
-    if (!tool)
-    {
-        return {true, create_error_tool_result("Tool " + tool_call.name + " not found"), true, {}};
-    }
-
-    try
-    {
-        PreparedToolCall prepared{&tool_call, tool, tool_call.arguments};
-        const auto validation_error = validate_tool_args(*tool, prepared.args);
-        if (validation_error)
-        {
-            return {true, create_error_tool_result(*validation_error), true, {}};
-        }
-        if (signal && signal->load())
-        {
-            return {true, create_error_tool_result("Operation aborted"), true, {}};
-        }
-        return {false, {}, false, std::move(prepared)};
-    }
-    catch (const std::exception& e)
-    {
-        return {true, create_error_tool_result(e.what()), true, {}};
-    }
 }
 
 bool has_sequential_tool_call(const std::vector<ContentBlock>& tool_calls,
@@ -155,64 +151,16 @@ ExecutedToolBatch execute_tool_calls_sequential(const std::vector<AgentTool>& to
                                                 const AgentEventSink& emit,
                                                 const std::shared_ptr<std::atomic<bool>>& signal)
 {
-    std::vector<FinalizedToolCallOutcome> finalized_calls;
-    std::vector<Message> messages;
-
-    for (const auto& tool_call : tool_calls)
+    ExecutedToolBatch batch;
+    batch.messages.reserve(tool_calls.size());
+    for (const auto& call : tool_calls)
     {
-        AgentEvent start;
-        start.type = AgentEvent::Type::ToolExecutionStart;
-        start.toolCallId = tool_call.id;
-        start.toolName = tool_call.name;
-        start.args = tool_call.arguments;
-        emit(start);
-
-        const auto preparation = prepare_tool_call(tools, tool_call, signal);
-        FinalizedToolCallOutcome finalized;
-        if (preparation.immediate)
-        {
-            finalized.toolCall = &tool_call;
-            finalized.result = preparation.result;
-            finalized.isError = preparation.isError;
-        }
-        else
-        {
-            FinalizedToolCallOutcome executed_outcome;
-            executed_outcome.toolCall = &tool_call;
-            try
-            {
-                executed_outcome.result = preparation.prepared.tool->execute(
-                    tool_call.id, preparation.prepared.args, signal);
-                executed_outcome.isError = false;
-            }
-            catch (const std::exception& e)
-            {
-                // 与并行路径保持一致：工具 execute 抛异常（如 LLM 传错参数类型触发
-                // get<type>()）转为 error toolResult，而不是终结整轮对话。
-                executed_outcome.result = create_error_tool_result(e.what());
-                executed_outcome.isError = true;
-            }
-            finalized = executed_outcome;
-        }
-
-        AgentEvent end;
-        end.type = AgentEvent::Type::ToolExecutionEnd;
-        end.toolCallId = tool_call.id;
-        end.toolName = tool_call.name;
-        end.args = tool_call.arguments;
-        end.result = finalized.result;
-        end.isError = finalized.isError;
-        emit(end);
-
-        const auto tool_result_message = create_tool_result_message(finalized);
-        emit_tool_result_message(tool_result_message, emit);
-        finalized_calls.push_back(std::move(finalized));
-        messages.push_back(std::move(tool_result_message));
-
+        auto outcome = execute_prepared(prepare_tool_call(tools, call, emit), signal);
+        emit_tool_end(call, outcome, emit);
+        append_tool_result(batch, call, std::move(outcome), emit);
         if (signal && signal->load()) break;
     }
-
-    return {std::move(messages), should_terminate_tool_batch(finalized_calls)};
+    return batch;
 }
 
 ExecutedToolBatch execute_tool_calls_parallel(const std::vector<AgentTool>& tools,
@@ -220,42 +168,16 @@ ExecutedToolBatch execute_tool_calls_parallel(const std::vector<AgentTool>& tool
                                               const AgentEventSink& emit,
                                               const std::shared_ptr<std::atomic<bool>>& signal)
 {
-    struct Entry
+    std::vector<PreparedToolCall> entries;
+    entries.reserve(tool_calls.size());
+    for (const auto& call : tool_calls)
     {
-        bool immediate = false;
-        FinalizedToolCallOutcome outcome;
-        PreparedToolCall prepared;
-    };
-
-    std::vector<Entry> entries;
-    for (const auto& tool_call : tool_calls)
-    {
-        AgentEvent start;
-        start.type = AgentEvent::Type::ToolExecutionStart;
-        start.toolCallId = tool_call.id;
-        start.toolName = tool_call.name;
-        start.args = tool_call.arguments;
-        emit(start);
-
-        auto preparation = prepare_tool_call(tools, tool_call, signal);
-        Entry entry{};
-        if (preparation.immediate)
-        {
-            entry.immediate = true;
-            entry.outcome.toolCall = &tool_call;
-            entry.outcome.result = preparation.result;
-            entry.outcome.isError = preparation.isError;
-        }
-        else
-        {
-            entry.prepared = std::move(preparation.prepared);
-        }
-        entries.push_back(std::move(entry));
+        entries.push_back(prepare_tool_call(tools, call, emit));
         if (signal && signal->load()) break;
     }
 
-    // Workers execute tools only. Hooks and event dispatch stay on the run thread.
-    std::vector<FinalizedToolCallOutcome> results(entries.size());
+    // 工作线程只执行工具，所有事件均由调用线程发出。
+    std::vector<ToolOutcome> results(entries.size());
     std::vector<size_t> completion_order;
     completion_order.reserve(entries.size());
     std::mutex completion_mutex;
@@ -271,38 +193,7 @@ ExecutedToolBatch execute_tool_calls_parallel(const std::vector<AgentTool>& tool
             {
                 const size_t i = next.fetch_add(1);
                 if (i >= entries.size()) return;
-                auto& executed = results[i];
-                if (entries[i].immediate)
-                {
-                    executed = entries[i].outcome;
-                }
-                else
-                {
-                    executed.toolCall = entries[i].prepared.toolCall;
-                    try
-                    {
-                        if (signal && signal->load())
-                        {
-                            executed.result = create_error_tool_result("Operation aborted");
-                            executed.isError = true;
-                        }
-                        else
-                        {
-                            executed.result = entries[i].prepared.tool->execute(
-                                executed.toolCall->id, entries[i].prepared.args, signal);
-                        }
-                    }
-                    catch (const std::exception& error)
-                    {
-                        executed.result = create_error_tool_result(error.what());
-                        executed.isError = true;
-                    }
-                    catch (...)
-                    {
-                        executed.result = create_error_tool_result("Unknown tool exception");
-                        executed.isError = true;
-                    }
-                }
+                results[i] = execute_prepared(entries[i], signal);
                 std::lock_guard<std::mutex> lock(completion_mutex);
                 completion_order.push_back(i);
             }
@@ -337,30 +228,14 @@ ExecutedToolBatch execute_tool_calls_parallel(const std::vector<AgentTool>& tool
     }
     if (worker_error) std::rethrow_exception(worker_error);
 
-    // R1 按完成序先发收集到的流式更新，再发 tool_execution_end
-    for (size_t index : completion_order)
-    {
-        const auto& outcome = results[index];
-        AgentEvent end;
-        end.type = AgentEvent::Type::ToolExecutionEnd;
-        end.toolCallId = outcome.toolCall->id;
-        end.toolName = outcome.toolCall->name;
-        end.args = outcome.toolCall->arguments;
-        end.result = outcome.result;
-        end.isError = outcome.isError;
-        emit(end);
-    }
+    // 结束事件按完成顺序发送，模型收到的结果保持调用顺序。
+    for (size_t index : completion_order) emit_tool_end(entries[index].call, results[index], emit);
 
-    // toolResult 消息按 assistant 源序
-    std::vector<Message> messages;
-    for (auto& outcome : results)
-    {
-        const auto tool_result_message = create_tool_result_message(outcome);
-        emit_tool_result_message(tool_result_message, emit);
-        messages.push_back(std::move(tool_result_message));
-    }
-
-    return {std::move(messages), should_terminate_tool_batch(results)};
+    ExecutedToolBatch batch;
+    batch.messages.reserve(results.size());
+    for (size_t i = 0; i < results.size(); ++i)
+        append_tool_result(batch, entries[i].call, std::move(results[i]), emit);
+    return batch;
 }
 
 }  // namespace
