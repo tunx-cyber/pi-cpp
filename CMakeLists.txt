@@ -81,6 +81,7 @@ add_library(pi_core STATIC
   src/ai/openai_mini.cpp
   src/ai/openai_transport.cpp
   src/agent/agent_loop.cpp
+  src/agent/tool_executor.cpp
   src/agent/agent.cpp
   src/agent/json_schema.cpp
   src/agent/subagent_tool.cpp
