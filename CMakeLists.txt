@@ -175,8 +175,14 @@ if(BUILD_TESTING)
   add_test(NAME pi_tests COMMAND pi_tests)
   set_tests_properties(pi_tests PROPERTIES TIMEOUT 120)
 
-  # 仅测试时用命令行工具生成一次性证书，验证真实客户端的 TLS 校验。
   find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+  if(UNIX AND Python3_Interpreter_FOUND)
+    add_test(NAME pi_repl_test COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/app/repl_test.py" $<TARGET_FILE:picpp>)
+    set_tests_properties(pi_repl_test PROPERTIES TIMEOUT 40)
+  endif()
+
+  # 仅测试时用命令行工具生成一次性证书，验证真实客户端的 TLS 校验。
   find_program(PI_OPENSSL_CLI openssl HINTS "$ENV{OPENSSL_ROOT_DIR}/bin")
   if(Python3_Interpreter_FOUND AND PI_OPENSSL_CLI)
     add_test(NAME pi_tls_test COMMAND "${Python3_EXECUTABLE}"
