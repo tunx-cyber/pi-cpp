@@ -20,7 +20,7 @@ class WorkspaceToolsTest : public ::testing::Test
     {
         std::string pattern = (std::filesystem::temp_directory_path() / "pi_tools_XXXXXX").string();
         ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
-        temp = pattern;
+        temp = std::filesystem::canonical(pattern);
         root = temp / "project";
         std::filesystem::create_directories(root / "build");
         std::ofstream(root / "CMakeLists.txt") << "project(test)\n";

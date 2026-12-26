@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 
@@ -22,7 +23,9 @@ class IsolatedHomeTest : public ::testing::Test
         original_cwd_ = std::filesystem::current_path();
         std::string path = (std::filesystem::temp_directory_path() / "pi_home_XXXXXX").string();
         ASSERT_NE(::mkdtemp(path.data()), nullptr);
-        home_ = path;
+        home_ = std::filesystem::canonical(path).string();
+        // 让 Settings::load 的向上查找在临时目录内停止。
+        ASSERT_TRUE(std::ofstream(std::filesystem::path(home_) / ".env").good());
         home_env_.emplace("HOME", home_.c_str());
         ASSERT_STREQ(std::getenv("HOME"), home_.c_str());
         std::filesystem::current_path(home_);
