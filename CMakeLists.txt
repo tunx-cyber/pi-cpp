@@ -61,10 +61,20 @@ if(BUILD_TESTING)
   FetchContent_MakeAvailable(googletest)
 endif()
 
-# ============ pi_core：net + ai + agent + harness 静态库 ============
-set(PI_CORE_SOURCES
+# ============ pi_net：POSIX socket 与 HTTP 客户端 ============
+add_library(pi_net STATIC
   src/net/socket.cpp
   src/net/http_client.cpp
+)
+target_include_directories(pi_net PUBLIC include)
+target_link_libraries(pi_net PRIVATE Threads::Threads OpenSSL::SSL OpenSSL::Crypto pi_build_options)
+if(ZLIB_FOUND)
+  target_link_libraries(pi_net PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(pi_net PRIVATE PI_HAVE_ZLIB=1)
+endif()
+
+# ============ pi_core：ai + agent + harness ============
+add_library(pi_core STATIC
   src/ai/sse_parser.cpp
   src/ai/json_util.cpp
   src/ai/model_registry.cpp
@@ -87,16 +97,8 @@ set(PI_CORE_SOURCES
   src/harness/system_prompt.cpp
 )
 
-add_library(pi_core STATIC ${PI_CORE_SOURCES})
 target_include_directories(pi_core PUBLIC include)
-target_link_libraries(pi_core PUBLIC
-  Threads::Threads
-  PRIVATE OpenSSL::SSL OpenSSL::Crypto pi_build_options
-)
-if(ZLIB_FOUND)
-  target_link_libraries(pi_core PRIVATE ZLIB::ZLIB)
-  target_compile_definitions(pi_core PRIVATE PI_HAVE_ZLIB=1)
-endif()
+target_link_libraries(pi_core PUBLIC pi_net Threads::Threads PRIVATE pi_build_options)
 # vendored nlohmann/json（见 third_party/nlohmann_json/README.md）
 target_include_directories(pi_core SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann_json)
 
@@ -110,9 +112,8 @@ add_library(pi_tools STATIC
 )
 target_link_libraries(pi_tools PUBLIC pi_core PRIVATE pi_build_options)
 
-# ============ picpp：终端可执行 ============
-add_executable(picpp
-  apps/repl/main.cpp
+# ============ pi_app：会话、配置与终端界面 ============
+add_library(pi_app STATIC
   src/app/settings.cpp
   src/app/images.cpp
   src/app/memory_monitor.cpp
@@ -122,12 +123,15 @@ add_executable(picpp
   src/app/terminal_input.cpp
   src/app/agent_session.cpp
 )
-target_link_libraries(picpp PRIVATE pi_tools pi_build_options)
-target_include_directories(picpp SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
+target_link_libraries(pi_app PUBLIC pi_core pi_tools PRIVATE pi_build_options)
+target_include_directories(pi_app SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
+
+add_executable(picpp apps/repl/main.cpp)
+target_link_libraries(picpp PRIVATE pi_app pi_build_options)
 
 if(BUILD_TESTING)
   # ============ pi_tests：单元测试 ============
-  set(PI_TEST_SOURCES
+  add_executable(pi_tests
     tests/ai/json_util_test.cpp
     tests/ai/sse_parser_test.cpp
     tests/ai/model_registry_test.cpp
@@ -145,27 +149,21 @@ if(BUILD_TESTING)
     tests/harness/compaction_test.cpp
     tests/harness/skills_test.cpp
     tests/harness/templates_test.cpp
-    tests/app/settings_test.cpp
     tests/tools/coding_tools_test.cpp
     tests/tools/web_tools_test.cpp
+    tests/app/settings_test.cpp
     tests/app/memory_monitor_test.cpp
     tests/app/usage_format_test.cpp
     tests/app/selection_test.cpp
     tests/app/theme_test.cpp
     tests/app/conversation_format_test.cpp
     tests/app/agent_session_test.cpp
-    src/app/settings.cpp
-    src/app/memory_monitor.cpp
-    src/app/agent_session.cpp
-    src/app/conversation_format.cpp
   )
-
-  add_executable(pi_tests ${PI_TEST_SOURCES})
   target_include_directories(pi_tests PRIVATE tests)
   if(ZLIB_FOUND)
     target_compile_definitions(pi_tests PRIVATE PI_HAVE_ZLIB=1)
   endif()
-  target_link_libraries(pi_tests PRIVATE pi_tools gtest_main pi_build_options)
+  target_link_libraries(pi_tests PRIVATE pi_app gtest_main pi_build_options)
 
   enable_testing()
   add_test(NAME pi_tests COMMAND pi_tests)
