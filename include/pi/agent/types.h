@@ -8,8 +8,6 @@
 #include <string>
 #include <vector>
 
-#include "pi/ai/events.h"
-#include "pi/ai/model_info.h"
 #include "pi/ai/types.h"
 
 namespace pi

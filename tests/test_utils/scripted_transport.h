@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 
-#include "pi/ai/events.h"
 #include "pi/ai/transport_adapter.h"
 
 namespace pi_test
@@ -23,8 +22,7 @@ class ScriptedTransport : public pi::TransportAdapter
     void add_turn(std::vector<pi::StreamEvent> events) { turns_.push_back({std::move(events)}); }
 
     void stream_chat(const pi::ModelInfo&, const std::vector<pi::Message>& messages,
-                     const pi::StreamRequestOptions&,
-                     const std::function<void(const pi::StreamEvent&)>& sink) override
+                     const pi::StreamRequestOptions&, const pi::StreamEventSink& sink) override
     {
         received_messages_.push_back(messages);
         if (turn_index_ < turns_.size())

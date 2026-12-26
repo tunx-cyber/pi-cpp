@@ -10,11 +10,12 @@
 #include <string>
 #include <vector>
 
-#include "pi/ai/events.h"
-#include "pi/ai/model_info.h"
+#include "pi/ai/types.h"
 
 namespace pi
 {
+
+using StreamEventSink = std::function<void(const StreamEvent&)>;
 
 /** 传输请求选项，镜像 pi 的 StreamOptions 中我们用到的部分。 */
 struct StreamRequestOptions
@@ -38,9 +39,9 @@ struct StreamRequestOptions
  * 用户自己的协议库在此对接；默认提供内置轻量 openai 客户端实现。
  *
  * 契约（镜像 pi 的 StreamFunction）：
- * - stream_chat 不得抛异常；请求/模型/运行时失败一律以 kError 事件终止
- * - 正常终止为 kDone 事件（stopReason=stop/length/toolUse）
- * - 中断为 kError 事件（stopReason=aborted，errorMessage 描述）
+ * - 请求、模型或运行时失败以 Error 事件终止，不向调用方抛异常
+ * - 正常终止为 Done 事件（stopReason=stop/length/toolUse）
+ * - 中断为 Error 事件（stopReason=aborted，errorMessage 描述）
  */
 class TransportAdapter
 {
@@ -48,8 +49,7 @@ class TransportAdapter
     virtual ~TransportAdapter() = default;
 
     virtual void stream_chat(const ModelInfo& model, const std::vector<Message>& messages,
-                             const StreamRequestOptions& opts,
-                             const std::function<void(const StreamEvent&)>& sink) = 0;
+                             const StreamRequestOptions& opts, const StreamEventSink& sink) = 0;
 
     /** 聚合版本：收集事件直至 done/error，返回最终 Message（error 时 stopReason=error/aborted）。
      */
@@ -68,6 +68,23 @@ class TransportAdapter
             });
         return result;
     }
+};
+
+/** 默认适配器负责 OpenAI Chat Completions 请求构造和流式事件转换。 */
+class OpenAiCompletionsTransport : public TransportAdapter
+{
+   public:
+    OpenAiCompletionsTransport(
+        std::string baseUrl, std::string apiKey,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(600000));
+    ~OpenAiCompletionsTransport() override;
+
+    void stream_chat(const ModelInfo& model, const std::vector<Message>& messages,
+                     const StreamRequestOptions& opts, const StreamEventSink& sink) override;
+
+   private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 /** 默认 OpenAI-completions 传输工厂（内置轻量 openai 客户端实现）。 */

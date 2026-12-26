@@ -17,7 +17,7 @@ pi-cpp/
 │   ├── agent/    Agent 状态机、agent 循环、双队列、schema 校验、子 agent 工具
 │   ├── harness/  会话(JSONL)、压缩、skills、模板、env(POSIX)、AgentHarness
 │   └── app/      settings、图片、slash 命令、REPL、AgentSession
-├── src/          与 include 一一对应的实现（只放 .cpp，头文件一律进 include/）
+├── src/          按层组织的实现（只放 .cpp，头文件一律进 include/）
 ├── apps/repl/main.cpp  薄入口（交互 REPL / 管道一次性对话）
 └── tests/        googletest 单测 + test_utils（fake SSE server、脚本化 transport）
 ```
@@ -26,36 +26,41 @@ pi-cpp/
 
 1. **`TransportAdapter` 是唯一知道 HTTP/SSE 协议的层**。上层全是接口与数据；用户自己的协议库在此对接，内置轻量 openai 客户端实现为默认适配器。
 2. **事件是普通 struct + `std::function` sink**。`stream_chat` 同步阻塞地驱动事件流，上层通过 sink 消费。
-3. **`stream_chat` 契约**（镜像 pi 的 StreamFunction）：不得抛异常；请求/模型/运行时失败一律以 `kError` 事件终止（`stopReason=error/aborted` + `errorMessage`）；正常终止为 `kDone`（`stopReason=stop/length/toolUse`）。
+3. **`stream_chat`** 正常完成时发出 `Done`（`stopReason=stop/length/toolUse`）。请求失败或取消时发出 `Error`，并通过 `stopReason` 和 `errorMessage` 报告原因。
 4. **阻塞为主，线程只出现在 pi 有并发的地方**：工具执行（每批最多 8 个工作线程）、子 agent（父工具线程内联）、UI 事件泵。
 
 ## 2. ai 层
 
-### 2.1 类型系统（types.h / events.h）
+### 2.1 公共类型（types.h）
 
 - `Json = nlohmann::json`——单点别名，替换 JSON 库只改一处。
 - `ContentBlock`：text / thinking（含 `thinkingSignature`）/ image（base64 + mime）/ toolCall（id/name/arguments/thoughtSignature）。
 - `Message`：role + content 块 + assistant 字段（api/provider/model/responseId/usage/stopReason/errorMessage）+ toolResult 字段（toolCallId/toolName/isError/details）。
 - `Usage`：input/output/cacheRead/cacheWrite/totalTokens（只记录 token 数量，不含金额）。
-- `StreamEvent`：11 种类型（Start/TextStart/TextDelta/TextEnd/ThinkingStart/ThinkingDelta/ThinkingEnd/ToolCallStart/ToolCallDelta/ToolCallEnd/Done/Error），每个事件携带 partial message（镜像 `AssistantMessageEvent`）。
+- `ModelInfo` 描述模型标识、端点、输入类型、推理级别映射和 token 上限。
+- `StreamEvent` 包括流开始、文本/思考/工具调用各自的开始、增量和结束事件，以及终止事件 `Done` 和 `Error`。块边界携带消息快照，增量只传新增内容，终止事件携带最终消息。
 
-### 2.2 模型表与远端列表（model_registry / model_list）
+### 2.2 模型表与远端列表（model_registry.h）
 
-- 静态表：`deepseek-v4-flash` 与 `deepseek-v4-pro`（1M 上下文、maxTokens 384k、支持思考），`thinkingLevelMap = {minimal:null, low:null, medium:null, high:"high", xhigh:"max"}`。表内只有元数据，不含价格，**也不作为默认模型**：它只用于补全注册表内 id 的上下文窗口/reasoning 等元数据。
-- 注册表是只读的内置表（deepseek-v4-flash / deepseek-v4-pro），运行时不再注册自定义模型。
-- **可用模型与默认模型都以端点为准**：`model_list.h` 的 `list_remote_models` 调用 OpenAI 兼容的 `GET {baseUrl}/models`（`parse_model_list_response` 可单测）。`AgentSession::ensure_model` 每次启动都用端点列表校验配置的模型（不在列表时改用第一个对话模型，持久化状态不外写）；`/model` 选择器与 Ctrl+P 使用同一列表，`/model` 请求失败或列表为空时 Ctrl+P 才回退内置表。远端 id 若不在注册表（没有上下文窗口/reasoning 等元数据），切换时按 `make_custom_model` 合成 ModelInfo（沿用全局 baseUrl，reasoning=false、保守上下文默认值），恢复会话时也按默认模型结构还原该 id。
-- **远端模型的能力推断**：`GET /models` 只返回 id，不含 reasoning/上下文窗口。`find_model_template(id, baseUrl)` 先按「id 前缀 == 已注册 provider」匹配家族（`deepseek-flash` → deepseek，多个候选取与目标 id 公共前缀最长的一个），再按「端点 host == 已注册模型 host」匹配；命中则继承该模型的 `reasoning` / `thinkingLevelMap` / `contextWindow` / `maxTokens`（`make_custom_model` 与 `AgentHarness::reload` 共用）。两者都没有才退回保守默认值（reasoning=false、131072 上下文）。否则远端 deepseek 模型会被错误当成纯文本模型，`/thinking` 只能显示 off。
+- 只读表保存 `deepseek-v4-flash` 与 `deepseek-v4-pro` 的元数据。两者都支持思考，上下文窗口为 1M，最大输出为 384k。
+- `list_remote_models` 调用 `GET {baseUrl}/models`，由 `parse_model_list_response` 按服务端顺序保留每个有效 id 的第一条记录。`AgentSession::ensure_model` 启动时用列表校验配置，缺少所选模型时优先选第一个对话模型。`/model` 和 Ctrl+P 使用同一列表。
+- `resolve_model_info(id, baseUrl)` 优先返回精确匹配的内置模型。远端模型保留原 id 和端点，通过 `find_model_template` 按 provider 前缀、端点 host 依次推断能力。同族候选中优先选择 id 公共前缀最长的模型。
+- 无法匹配时，新选的模型使用通用配置，支持文本和图片，默认关闭推理，上下文窗口为 131072，最大输出为 32768。`AgentHarness::reload` 恢复历史会话时沿用构造时的默认模型配置。
 - **不做 thinking 能力校验**：不再根据模型元数据过滤/回退级别（`get_supported_thinking_levels`/`clamp_thinking_level` 已删除）。`thinkingLevelMap` 只用于 wire 映射（如 high→"high"、xhigh→"max"，无映射时原样发送级别名）；模型是否支持由真实请求决定，错误直接显示给用户并提示可用 `/thinking` 调整。
 
 ### 2.3 SSE 与容错 JSON（sse_parser / json_util）
 
-- `SseParser`：增量解析（data/event/id 字段、空行分发、CRLF、多行 data 以 `\n` 连接、注释行忽略）。可单测，fake server 依赖它构造响应。
+- `SseParser` 增量解析 SSE，支持 CRLF、多行 data 和末尾没有空行的帧。`openai::ServerSentEvent` 是 `pi::SseEvent` 的别名，回调直接读取 `event`、`id`、`data` 和 `rawLines`。回调返回 false 后停止分发，包括同一数据块中的剩余帧。
 - `repair_json`：修复字符串内的控制字符与非法转义（镜像 `repairJson`）。
 - `parse_streaming_json`：完整解析 → repair 重试 → 前缀扫描回退（`longest_valid_json_prefix`：一次前向扫描收集「可能成为完整 JSON 值末尾」的位置，从右向左尝试解析；避免逐字符弹出重解析对未闭合大字符串（write 工具的流式参数）的 O(n²) 最坏情况）→ `{}` 兜底。永不抛异常。
 
 ### 2.4 TransportAdapter 接口（transport_adapter.h）
 
+`transport_adapter.h` 同时声明默认实现 `OpenAiCompletionsTransport` 和工厂 `make_openai_completions_transport`。每次调用单独创建 HTTP 客户端和流状态，同一适配器的请求仍串行执行。
+
 ```cpp
+using StreamEventSink = std::function<void(const StreamEvent&)>;
+
 struct StreamRequestOptions {
   std::optional<std::string> apiKey;
   std::optional<ThinkingLevel> reasoning;
@@ -73,36 +78,21 @@ struct StreamRequestOptions {
 class TransportAdapter {
  public:
   virtual void stream_chat(const ModelInfo&, const std::vector<Message>&,
-                           const StreamRequestOptions&,
-                           const std::function<void(const StreamEvent&)>& sink) = 0;
+                           const StreamRequestOptions&, const StreamEventSink& sink) = 0;
   Message complete_chat(...);  // 聚合版本：收集至 done/error
 };
 ```
 
-### 2.5 openai 轻量客户端传输（openai_transport.cpp）——wire 层核心
+### 2.5 OpenAI Chat Completions 传输（openai_transport.cpp）
 
-请求构造分四步：
+`build_chat_request` 组装一次请求所需的消息、工具和参数。
 
-1. **`detect_compat`**：只分 DeepSeek 与通用 OpenAI 兼容两类（不再维护 zai/moonshot/together/xai/cerebras 分支）。DeepSeek：追加 `thinking` 参数、回放 `reasoning_content`、合成缺失的 reasoning 字段；其余端点走标准 OpenAI 形状，`max_tokens` 统一使用 `max_tokens` 字段。
-2. **`transform_messages`**（镜像 `transformMessages`）：
-   - 非视觉模型图片降级为占位文本（连续图片块合并，`(image omitted: model does not support images)`）；
-   - tool call id 归一化（`|` 分隔取前段、非法字符替换、40 字符截断）；
-   - 跨模型时丢弃 `thoughtSignature`、thinking 转 text；
-   - 跳过 `stopReason=error/aborted` 的 assistant 消息；
-   - 为孤儿 tool call 补合成 `toolResult{isError:true, "No result provided"}`。
-3. **`convert_messages`**（镜像 `convertMessages`）：
-   - system → `system`（deepseek 不用 developer role）；
-   - 单文本块 → 字符串 content；多块 → 数组（image → `data:mime;base64,...` data URL）；
-   - assistant：文本拼接为字符串 content，thinking 走签名注入（见下），toolCalls → `{id, type:"function", function:{name, arguments:dump}}`；既无内容又无调用则跳过；
-   - 连续 toolResult 合并为一个 `role:"tool"` 消息组（文本 `\n` 连接，纯图片用 `(see attached image)` 占位）。
-4. **扩展字段（无 body augmenter）**：deepseek 的 `thinking` 与 assistant 的 `reasoning_content` 通过 `ChatCompletionRequest::extra` / `ChatMessage::extra` 在序列化时合并进 JSON：
-   - `model.reasoning && deepseek` → `body["thinking"] = {type: "enabled"/"disabled"}`；
-   - 每个 assistant 消息按签名注入 `reasoning_content`（回放 thinking）或空串（deepseek 要求所有回放 assistant 消息携带）；
-   - 有 tool_calls 无 content 的 assistant 消息 → `content: null`（`message_to_json` 内处理）；
-   - 请求体只序列化一次（不再 parse→注入→dump），HTTP 层按 const 引用直接发送；
-   - `Authorization` 头由轻量客户端统一注入（`use_bearer_auth`），transport 不手动添加，避免重复头。
+1. `transform_messages` 为非视觉模型合并相邻图片占位符，跳过错误或中止的助手消息，并为缺少结果的工具调用补上 `No result provided`。跨模型回放时丢弃工具调用的 `thoughtSignature`，将可见的思考内容转成文本。
+2. `convert_messages` 输出 OpenAI 消息。`convert_assistant` 拼接文本和思考内容，按原签名回放推理字段，并序列化工具参数。`append_tool_results` 为每个结果生成独立的 tool 消息，把同组图片放在紧随其后的一条 user 消息中。
+3. 对支持推理的 DeepSeek 模型，适配器添加顶层 `thinking` 字段并补齐助手消息的 `reasoning_content`。`thinkingLevelMap` 决定 `reasoning_effort` 的取值。
+4. `openai_mini.cpp` 中的 `build_chat_request_body` 将额外字段合并进 JSON，单文本块且无工具调用时发送字符串，纯工具调用的助手消息发送 `content: null`。客户端统一添加鉴权头，重试时复用同一请求体。
 
-流式解析（`handle_sse_event`，镜像 openai-completions.ts 的 for-await 循环）：
+`handle_sse_event` 将每个 SSE 帧转换为零个或多个流式事件。
 
 - `responseId ||= chunk.id`、`responseModel ||= chunk.model`（与请求模型不同时）；
 - `chunk.usage` → `parse_chunk_usage`：`input = max(0, prompt - cacheRead - cacheWrite)`、`totalTokens = 四项和`；兼容 `choice.usage` 兜底；
@@ -114,7 +104,7 @@ class TransportAdapter {
 - 无法解析的 chunk 计入 `malformedChunks`，流无 finish_reason 终止时并入最终错误信息（便于排查损坏流）；
 - 流结束后按 block 顺序发 end 事件（thinking_end → toolcall_end → text_end），再检查 abort/error/无 finish_reason 三种后置条件，发 done。
 
-**AbortableHttpClient**（自定义 `openai::HttpClient`）：
+`openai_mini.h` 声明 HTTP 接口和 `make_curl_http_client` 工厂。`curl_http_client.cpp` 封装 libcurl，负责中止请求和保留错误响应。HTTP 失败、模型列表错误和流内错误共用 `openai::extract_error_message`。
 
 - write_callback 检查 abort atomic → 返回 0 → curl 以 `CURLE_WRITE_ERROR` 中止传输；
 - 流式模式（`collect_body=false`）下仍收集 ≥400 状态码的错误响应体，保证 `throw_api_error` 带出服务端 message（如 "bad request"）；
@@ -303,7 +293,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 | 流式 | `stream:true` + `stream_options.include_usage` | 末 chunk usage |
 | thinking | `thinking:{type:"enabled"/"disabled"}` + `reasoning_effort`（thinkingLevelMap 映射，如 high→"high"、xhigh→"max"） | `reasoning_content` delta → thinking 块 |
 | thinking 回放 | assistant 消息 `reasoning_content:<joined thinking>` | — |
-| 工具 | `tools:[{type:"function",function:{name,description,parameters,strict:false}}]` | delta.tool_calls 按 index 累积 |
+| 工具 | `tools:[{type:"function",function:{name,description,parameters}}]` | delta.tool_calls 按 index 累积 |
 | 图片 | 非视觉模型降级为占位文本（不发 image_url） | — |
 | 缓存用量 | — | `prompt_tokens_details.{cached_tokens,cache_write_tokens}` → cacheRead/cacheWrite |
 
@@ -311,7 +301,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 
 | pi (TS) | pi-cpp |
 |---|---|
-| `packages/ai/src/types.ts` | `include/pi/ai/types.h`, `events.h` |
+| `packages/ai/src/types.ts` | `include/pi/ai/types.h` |
 | `packages/ai/src/models.ts` + models.generated.ts | `model_registry.h/cpp`（deepseek 子集） |
 | `packages/ai/src/providers/openai-completions.ts` | `src/ai/openai_transport.cpp` |
 | `packages/ai/src/providers/transform-messages.ts` | `transform_messages`（同文件） |
@@ -334,6 +324,8 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 
 | 测试 | 手法 | 对照 |
 |---|---|---|
+| model_registry_test | 检查内置元数据、同族推断、通用默认值和远端列表 | GET /models |
+| openai_mini_test | 模拟 HTTP 分块响应，检查事件字段、尾帧和提前停止 | SSE 回调 |
 | sse_parser_test | 分帧/CRLF/多行/增量/注释 | — |
 | transport_test | **fake_sse_server**（POSIX socket，脚本化 SSE 帧 + 逐帧延迟）+ 请求体断言 | openai-completions wire 格式 |
 | agent_loop_test | **ScriptedTransport**（按序回放脚本回合） | agent-loop.test.ts 场景（事件序列、并行/串行、terminate、steer、abort） |
@@ -348,7 +340,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 
 0. **平台范围**：macOS 与 Linux（POSIX）。Windows 原生不支持——REPL（termios/poll）与 Shell（fork/exec、/bin/sh）依赖 POSIX，Windows 用户请用 WSL；`FileSystem`/`Shell` 已是接口（env.h），未来若需原生 Windows 支持可新增 `WindowsShell`/Console 后端而不动上层。
 1. **单 provider**：仅 OpenAI-completions wire（deepseek 端点），无 OAuth/浏览器代理/多 provider/图片生成。
-2. **传输实现**：内置轻量 openai 客户端（`src/ai/openai_mini.*`，自写 curl SSE），`thinking`/`reasoning_content` 等 deepseek 专有字段经请求/消息的 `extra` 字段在序列化时合并。
+2. **内置 OpenAI 客户端**（`src/ai/openai_mini.cpp`）使用 libcurl 和 `SseParser`，通过请求与消息的 `extra` 字段传递 DeepSeek 的推理参数。
 3. **AgentHarness 裁剪**：无完整事件 hook 系统（before_agent_start/before_provider_request 等），保留消息持久化 + 手动压缩 + 模型/thinking 恢复。
 4. **REPL 简化**：无补全/历史；流式期间不缓冲普通字符（只接受 Enter=steer / Esc / Ctrl+C）。
 5. **compaction 简化**：只有手动压缩；split-turn 的 turn-prefix 摘要复用主摘要生成函数；无 branch summarization。
@@ -388,7 +380,7 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 1. **事件只从 run 线程派发**：并行工具线程的流式 update 先收集（completion_mutex），由 run 线程在完成序阶段统一发出（agent_loop.cpp `execute_tool_calls_parallel`）。新增任何异步事件源都必须沿用这一约束，否则 UI 终端渲染会交错。
 2. **会话存储线程安全**：`JsonlSessionStorage` 的所有公开方法都假设被 UI 线程与 run 线程并发调用。新增方法必须持有内部 mutex；「读末尾 + 追加」的复合操作必须走 `append_child`（单次加锁），拆成多个独立加锁调用会破坏父链。对象经 shared_ptr 共享、只允许移动（拷贝被禁用，见 session.h 注释）。
 3. **请求体只构造一次**：`build_chat_request_body` 是唯一的序列化点；HTTP 层按 const 引用发送，不得再 parse/改写请求体（否则又会退化成整包拷贝）。
-4. **`stream_chat` 契约**：不得抛异常；一切失败以 `kError` 事件终止。任何改动不得在 sink 调用之外泄漏异常。
+4. **`stream_chat`** 通过 `Error` 事件报告请求失败。除调用方的 sink 外，传输层应在内部处理异常。
 5. **用量统计**：`AgentSession` 的 token 累计值（`session_usage_`/`all_time_usage_`/`last_turn_usage_`）写入必须持 `usage_mutex_`，读取同样加锁。只累计四项 token，不涉及金额。
 6. **行为规范是 pi 的 vitest 套件**：agent_loop / compaction / session / transport 的语义对照 pi 对应测试，改动行为时同步更新本仓库对应测试与本文档。
 7. **工具执行不得抛异常**：工具在 agent 循环中无 try/catch 包裹，异常会冒泡到 `Agent::run` 的兜底 catch，直接终结整轮对话。参数解析（尤其 LLM 传入的 `get<type>()`）必须自行兜底为错误文本——web_fetch 的整体 try/catch 是范例。
@@ -398,8 +390,8 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 
 | 改动 | 位置 |
 |---|---|
-| 内置模型 | `src/ai/model_registry.cpp` 的 `build_builtin_models()`（只读表，没有运行时注册） |
-| 端点兼容 | `src/ai/openai_transport.cpp` 的 `detect_compat`（只有 DeepSeek/通用两类，新增 provider 时再加分支并补测试） |
+| 内置模型 | `src/ai/model_registry.cpp` 的 `models()`（只读表，没有运行时注册） |
+| 端点兼容 | `src/ai/openai_transport.cpp` 的 `is_deepseek`（只有 DeepSeek/通用两类，新增 provider 时再加分支并补测试） |
 | 编码工具 | `src/app/commands.cpp` 的 `make_coding_tools`（schema 由内置 JSON Schema 校验器自动校验；`executionMode=Sequential` 可强制串行）。web_fetch 走 libcurl，详见 §12.1 第 7 条契约 |
 | slash 命令 | `src/app/repl_commands.cpp` 的 `handle_command`（按现有 if 链追加）；用户模板放 `~/.pi-cpp/templates/<name>.md` |
 | 会话 JSONL 格式 | `src/harness/session.cpp`（version-3 头部；格式变更必须兼容旧文件，`session_entry_from_json` 负责解析） |
@@ -421,7 +413,5 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 - REPL 命令错误显示在终端，运行作用域保证恢复终端设置；非交互入口捕获异常并以非零状态退出。
 - REPL 输入解码在 `terminal_input.cpp`，命令菜单与分发在 `repl_commands.cpp`，主循环和显示在 `repl.cpp`。
 
-本次本地验证（Linux/GCC）：普通、ASan/UBSan、TSan 构建均启用 `-Werror`；每套 158 项测试中
-157 项通过，1 项真实联网测试按默认设置跳过。TSan 使用上述进程级地址布局设置，无竞争报告。
 PTY 冒烟覆盖菜单（↑/↓ 选择 + Tab 补全）、`/model` 选择器、Shift+Enter、Ctrl+J、Ctrl+C 退出与终端设置恢复。
 macOS 构建与检查由 CI 执行，本地未运行。

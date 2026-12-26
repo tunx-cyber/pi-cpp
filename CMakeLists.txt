@@ -65,7 +65,6 @@ set(PI_CORE_SOURCES
   src/ai/sse_parser.cpp
   src/ai/json_util.cpp
   src/ai/model_registry.cpp
-  src/ai/model_list.cpp
   src/ai/openai_mini.cpp
   src/ai/openai_transport.cpp
   src/ai/curl_http_client.cpp
@@ -116,7 +115,6 @@ if(BUILD_TESTING)
     tests/ai/json_util_test.cpp
     tests/ai/sse_parser_test.cpp
     tests/ai/model_registry_test.cpp
-    tests/ai/model_list_test.cpp
     tests/ai/transport_test.cpp
     tests/ai/openai_mini_test.cpp
     tests/ai/curl_http_client_test.cpp

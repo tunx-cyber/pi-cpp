@@ -2,9 +2,11 @@
 
 #include <cstdint>
 
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pi
@@ -116,6 +118,33 @@ inline const char* to_string(Role role)
     return "user";
 }
 
+/** Mirror of pi's Model interface, trimmed to openai-completions needs. */
+struct ModelInfo
+{
+    std::string id;
+    std::string name;
+    std::string api;
+    std::string provider;
+    std::string baseUrl;
+    bool reasoning = false;
+    /** Provider-specific reasoning effort. Unmapped levels use their standard names. */
+    std::map<ThinkingLevel, std::optional<std::string>> thinkingLevelMap;
+    std::vector<std::string> input;  // "text" / "image"
+    int64_t contextWindow = 0;
+    int64_t maxTokens = 0;
+    /** Optional custom headers for this model's provider. */
+    std::map<std::string, std::string> headers;
+
+    bool supports_images() const
+    {
+        for (const auto& i : input)
+        {
+            if (i == "image") return true;
+        }
+        return false;
+    }
+};
+
 /** Content block mirroring pi's TextContent/ThinkingContent/ImageContent/ToolCall. */
 struct ContentBlock
 {
@@ -223,6 +252,37 @@ struct Message
         }
         return false;
     }
+};
+
+/**
+ * stream_chat 的事件。块开始和结束时携带消息快照，Done/Error 携带最终消息。
+ * Delta 只传新增内容，避免随每个 token 复制已累积的消息。
+ */
+struct StreamEvent
+{
+    enum class Type
+    {
+        Start,
+        TextStart,
+        TextDelta,
+        TextEnd,
+        ThinkingStart,
+        ThinkingDelta,
+        ThinkingEnd,
+        ToolCallStart,
+        ToolCallDelta,
+        ToolCallEnd,
+        Done,
+        Error,
+    };
+
+    Type type = Type::Start;
+    int contentIndex = -1;
+    std::string delta;                     // text_delta / thinking_delta / toolcall_delta
+    std::string content;                   // text_end / thinking_end full content
+    ContentBlock toolCall;                 // toolcall_end
+    StopReason reason = StopReason::Stop;  // done / error
+    Message message;
 };
 
 /** Tool definition (JSON Schema parameters). */

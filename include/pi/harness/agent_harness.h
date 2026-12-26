@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "pi/agent/agent.h"
-#include "pi/ai/model_info.h"
+#include "pi/ai/types.h"
 #include "pi/harness/compaction.h"
 #include "pi/harness/session.h"
 #include "pi/harness/types.h"

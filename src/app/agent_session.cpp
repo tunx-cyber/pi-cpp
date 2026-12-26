@@ -18,36 +18,6 @@ namespace
 {
 
 /**
- * 注册表里没有的模型（GET /models 返回的远端模型）。
- * 优先继承同族模型的能力模板：端点只返回 id，不带 reasoning/上下文窗口，
- * 若一律按纯文本模型处理，支持思考的模型（如 deepseek-flash）就会被错误限制成
- * thinking=off。找不到同族模型时才退回保守默认值。
- */
-ModelInfo make_custom_model(const std::string& model_id, const std::string& base_url)
-{
-    if (const auto template_model = find_model_template(model_id, base_url))
-    {
-        ModelInfo custom = *template_model;
-        custom.id = model_id;
-        custom.name = model_id;
-        custom.baseUrl = base_url;
-        return custom;
-    }
-
-    ModelInfo custom;
-    custom.id = model_id;
-    custom.name = model_id;
-    custom.api = "openai-completions";
-    custom.provider = "custom";
-    custom.baseUrl = base_url;
-    custom.reasoning = false;
-    custom.input = {"text", "image"};
-    custom.contextWindow = 131072;
-    custom.maxTokens = 32768;
-    return custom;
-}
-
-/**
  * 端点可能把语音/向量等非对话模型一起列出来（例如 mimo-v2.5-asr、*-tts-* 排在前面）。
  * 自动选默认模型时跳过这些明显不是 chat 的条目，否则第一次请求就 400。
  */
@@ -82,14 +52,7 @@ AgentHarnessOptions build_harness_options(const Settings& settings, const std::s
     // GET /models 确定（代码里不写死任何模型 id）。
     if (!settings.model.empty())
     {
-        if (const auto model = get_model(settings.model))
-        {
-            options.model = *model;
-        }
-        else
-        {
-            options.model = make_custom_model(settings.model, settings.baseUrl);
-        }
+        options.model = resolve_model_info(settings.model, settings.baseUrl);
     }
     options.thinkingLevel = settings.thinking;
     options.transport = make_openai_completions_transport(settings.baseUrl, settings.apiKey);
@@ -141,8 +104,7 @@ std::optional<ModelInfo> AgentSession::resolve_model() const
     // 自动探测/切换出的模型只在进程内有效，新建会话时沿用它。
     if (model_id.empty()) model_id = current_model_id_;
     if (model_id.empty()) return std::nullopt;
-    if (const auto model = get_model(model_id)) return *model;
-    return make_custom_model(model_id, settings_.baseUrl);
+    return resolve_model_info(model_id, settings_.baseUrl);
 }
 
 bool AgentSession::ensure_model(std::string* errorOut, std::string* noticeOut)
@@ -190,10 +152,7 @@ bool AgentSession::ensure_model(std::string* errorOut, std::string* noticeOut)
         std::find_if(list.models.begin(), list.models.end(),
                      [](const RemoteModel& model) { return looks_like_chat_model(model.id); });
     const std::string model_id = pick != list.models.end() ? pick->id : list.models.front().id;
-    auto model = get_model(model_id);
-    if (!model) model = make_custom_model(model_id, settings_.baseUrl);
-
-    harness_.set_model(*model);
+    harness_.set_model(resolve_model_info(model_id, settings_.baseUrl));
     current_model_id_ = model_id;
     if (!configured.empty() && noticeOut)
     {
@@ -350,11 +309,7 @@ void AgentSession::set_tools(std::vector<AgentTool> tools)
 void AgentSession::set_model(const std::string& modelId)
 {
     if (modelId.empty()) return;
-    // 注册表里没有的 id（例如运行时从 GET /models 选中的远端模型）按自定义模型接入：
-    // 沿用全局 baseUrl，缺省上下文窗口取 make_custom_model 的保守默认值。
-    auto model = get_model(modelId);
-    if (!model) model = make_custom_model(modelId, settings_.baseUrl);
-    harness_.set_model(*model);
+    harness_.set_model(resolve_model_info(modelId, settings_.baseUrl));
     settings_.model = modelId;
     current_model_id_ = modelId;
     // thinking 不做能力校验：真实请求失败时再把错误报给用户。

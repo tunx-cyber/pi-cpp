@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "pi/agent/types.h"
-#include "pi/ai/model_info.h"
 #include "pi/ai/transport_adapter.h"
+#include "pi/ai/types.h"
 
 namespace pi
 {

@@ -1,5 +1,3 @@
-#include "pi/ai/curl_http_client.h"
-
 #include <curl/curl.h>
 
 #include <cctype>
@@ -8,6 +6,7 @@
 #include <algorithm>
 #include <exception>
 
+#include "pi/ai/openai_mini.h"
 #include "pi/util/scope_exit.h"
 
 namespace pi

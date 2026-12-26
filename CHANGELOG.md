@@ -2,6 +2,28 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式（无版本号，按日期记录）。
 
+## 2026-12-26（六）合并 AI 模块的头文件和模型查询逻辑
+
+### 变更
+
+使用 `pi/ai/` 头文件的调用方可按下表更新 `#include`。
+
+| 原头文件 | 合并后 |
+|---|---|
+| `events.h`、`model_info.h` | `types.h` |
+| `model_list.h` | `model_registry.h` |
+| `openai_transport.h` | `transport_adapter.h` |
+| `curl_http_client.h` | `openai_mini.h` |
+
+- `resolve_model_info` 统一处理内置模型、远端模型的同族能力推断和通用默认值。
+- `openai::ServerSentEvent` 现在是 `pi::SseEvent` 的别名。回调可以读取 `id`，原始行字段由 `raw_lines` 改为 `rawLines`。
+- 构造对话请求时的序列化异常也会通过 `Error` 事件返回。模型列表、HTTP 错误和流内错误共用服务端错误信息解析逻辑。
+
+### 测试
+
+- 新增 9 项回归测试，覆盖模型选择、错误响应、SSE 分块和提前停止、请求参数、工具图片及请求构造失败后的重用。
+- Linux 上的普通构建、ASan/UBSan 和 TSan 各通过 201 项，真实联网用例按默认设置跳过。
+
 ## 2026-11-23（一）去掉 settings.json：配置只用环境变量
 
 ### 变更

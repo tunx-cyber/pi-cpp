@@ -1,17 +1,13 @@
-#include "pi/ai/openai_transport.h"
-
-#include <cctype>
-
 #include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
-#include <optional>
 #include <set>
+#include <utility>
 
-#include "pi/ai/curl_http_client.h"
 #include "pi/ai/json_util.h"
 #include "pi/ai/openai_mini.h"
+#include "pi/ai/transport_adapter.h"
 
 namespace pi
 {
@@ -19,22 +15,9 @@ namespace pi
 namespace
 {
 
-using openai_json = nlohmann::json;
-
-/**
- * 端点兼容开关：只区分 DeepSeek 与通用 OpenAI 兼容端点。
- * 不再维护 zai/moonshot/together/xai/cerebras 等 provider 分支（无内置模型、无测试）。
- */
-struct Compat
+bool is_deepseek(const ModelInfo& model)
 {
-    /** DeepSeek：追加 thinking 参数、回放 reasoning_content、合成缺失的 reasoning 字段。 */
-    bool deepseek = false;
-};
-
-Compat detect_compat(const ModelInfo& model)
-{
-    return {model.provider == "deepseek" ||
-            model.baseUrl.find("deepseek.com") != std::string::npos};
+    return model.provider == "deepseek" || model.baseUrl.find("deepseek.com") != std::string::npos;
 }
 
 constexpr const char* kNonVisionUserImagePlaceholder =
@@ -124,12 +107,7 @@ std::vector<Message> transform_messages(const std::vector<Message>& messages,
                         out.content.push_back(block);
                         continue;
                     }
-                    std::string trimmed;
-                    for (char c : block.thinking)
-                    {
-                        if (c != ' ' && c != '\t' && c != '\n' && c != '\r') trimmed += c;
-                    }
-                    if (trimmed.empty()) continue;
+                    if (block.thinking.find_first_not_of(" \t\n\r") == std::string::npos) continue;
                     if (same_model)
                     {
                         out.content.push_back(block);
@@ -185,224 +163,163 @@ std::vector<Message> transform_messages(const std::vector<Message>& messages,
     return result;
 }
 
-bool has_tool_history(const std::vector<Message>& messages)
+openai::ChatMessageContent text_part(std::string text)
 {
-    for (const auto& msg : messages)
-    {
-        if (msg.role == Role::ToolResult) return true;
-        if (msg.role == Role::Assistant && msg.has_tool_calls()) return true;
-    }
-    return false;
+    return {openai::ChatMessageContent::Type::Text, std::move(text), {}};
 }
 
-/** 消息 → wire 格式（镜像 pi 的 convertMessages）。额外字段挂在 ChatMessage::extra 上。 */
-struct ConvertedMessages
+openai::ChatMessageContent image_part(const ContentBlock& block)
 {
-    std::vector<openai::ChatMessage> messages;
-};
+    return {openai::ChatMessageContent::Type::Image,
+            {},
+            "data:" + block.mimeType + ";base64," + block.data};
+}
 
-ConvertedMessages convert_messages(const ModelInfo& model, const std::vector<Message>& messages,
-                                   const std::string& systemPrompt, const Compat& compat)
+openai::ChatMessage convert_assistant(const Message& msg, bool require_reasoning)
 {
-    ConvertedMessages out;
+    openai::ChatMessage wire;
+    wire.role = "assistant";
+    std::string text;
+    std::string thinking;
+    std::string signature;
+    for (const auto& block : msg.content)
+    {
+        if (block.type == BlockType::Text)
+        {
+            text += block.text;
+        }
+        else if (block.type == BlockType::Thinking)
+        {
+            if (block.thinking.find_first_not_of(" \t\n\r") == std::string::npos) continue;
+            if (signature.empty()) signature = block.thinkingSignature;
+            if (!thinking.empty()) thinking += '\n';
+            thinking += block.thinking;
+        }
+        else if (block.type == BlockType::ToolCall)
+        {
+            Json fn = {{"name", block.name}, {"arguments", block.arguments.dump()}};
+            wire.tool_calls.push_back({block.id, "function", std::move(fn)});
+        }
+    }
 
+    if (!text.empty()) wire.content.push_back(text_part(std::move(text)));
+    // 沿用响应中的第一个非空字段名。DeepSeek 要求每条回放消息都有 reasoning_content。
+    if (require_reasoning) wire.extra["reasoning_content"] = "";
+    if (!signature.empty()) wire.extra[signature] = std::move(thinking);
+    return wire;
+}
+
+/** 每个工具结果对应一条 tool 消息，整组图片放在所有结果之后的同一条 user 消息里。 */
+void append_tool_results(std::vector<openai::ChatMessage>& out,
+                         const std::vector<Message>& messages, size_t& next)
+{
+    openai::ChatMessage attachments;
+    attachments.role = "user";
+    while (next < messages.size() && messages[next].role == Role::ToolResult)
+    {
+        const auto& msg = messages[next++];
+        std::string text;
+        for (const auto& block : msg.content)
+        {
+            if (block.type == BlockType::Text)
+            {
+                if (!text.empty()) text += '\n';
+                text += block.text;
+            }
+            else if (block.type == BlockType::Image)
+            {
+                if (attachments.content.empty())
+                    attachments.content.push_back(text_part("Attached image(s) from tool result:"));
+                attachments.content.push_back(image_part(block));
+            }
+        }
+
+        auto& tool = out.emplace_back();
+        tool.role = "tool";
+        tool.tool_call_id = msg.toolCallId;
+        if (text.empty()) text = "(see attached image)";
+        tool.content.push_back(text_part(std::move(text)));
+    }
+    if (!attachments.content.empty()) out.push_back(std::move(attachments));
+}
+
+std::vector<openai::ChatMessage> convert_messages(const std::vector<Message>& messages,
+                                                  const std::string& systemPrompt,
+                                                  bool require_reasoning)
+{
+    std::vector<openai::ChatMessage> out;
+    out.reserve(messages.size() + 1);
     if (!systemPrompt.empty())
     {
-        openai::ChatMessage sys;
-        sys.role = "system";
-        openai::ChatMessageContent part;
-        part.type = openai::ChatMessageContent::Type::Text;
-        part.text = systemPrompt;
-        sys.content.push_back(std::move(part));
-        out.messages.push_back(std::move(sys));
+        auto& system = out.emplace_back();
+        system.role = "system";
+        system.content.push_back(text_part(systemPrompt));
     }
 
-    for (size_t i = 0; i < messages.size(); ++i)
+    size_t next = 0;
+    while (next < messages.size())
     {
-        const auto& msg = messages[i];
-
-        if (msg.role == Role::User)
+        const auto& msg = messages[next];
+        if (msg.role == Role::ToolResult)
         {
-            openai::ChatMessage wire;
-            wire.role = "user";
-            bool any = false;
-            if (msg.content.size() == 1 && msg.content[0].type == BlockType::Text)
-            {
-                wire.content.push_back({});
-                wire.content.back().type = openai::ChatMessageContent::Type::Text;
-                wire.content.back().text = msg.content[0].text;
-                any = true;
-            }
-            else
-            {
-                for (const auto& block : msg.content)
-                {
-                    openai::ChatMessageContent part;
-                    if (block.type == BlockType::Text)
-                    {
-                        part.type = openai::ChatMessageContent::Type::Text;
-                        part.text = block.text;
-                    }
-                    else if (block.type == BlockType::Image)
-                    {
-                        part.type = openai::ChatMessageContent::Type::Image;
-                        part.image_url = "data:" + block.mimeType + ";base64," + block.data;
-                    }
-                    else
-                    {
-                        continue;
-                    }
-                    wire.content.push_back(std::move(part));
-                    any = true;
-                }
-            }
-            if (!any) continue;
-            out.messages.push_back(std::move(wire));
-        }
-        else if (msg.role == Role::Assistant)
-        {
-            openai::ChatMessage wire;
-            wire.role = "assistant";
-
-            std::string assistant_text;
-            bool has_thoughts = false;
-            std::string signature;
-            std::string joined_thinking;
-            for (const auto& block : msg.content)
-            {
-                if (block.type == BlockType::Text) assistant_text += block.text;
-            }
-            for (const auto& block : msg.content)
-            {
-                if (block.type != BlockType::Thinking) continue;
-                std::string trimmed;
-                for (char c : block.thinking)
-                {
-                    if (c != ' ' && c != '\t' && c != '\n' && c != '\r') trimmed += c;
-                }
-                if (trimmed.empty()) continue;
-                has_thoughts = true;
-                if (signature.empty() && !block.thinkingSignature.empty())
-                    signature = block.thinkingSignature;
-                if (!joined_thinking.empty()) joined_thinking += "\n";
-                joined_thinking += block.thinking;
-            }
-
-            openai_json extra = openai_json::object();
-            if (has_thoughts)
-            {
-                if (!assistant_text.empty())
-                {
-                    openai::ChatMessageContent text_part;
-                    text_part.type = openai::ChatMessageContent::Type::Text;
-                    text_part.text = assistant_text;
-                    wire.content.push_back(std::move(text_part));
-                }
-                // 用第一个 thinking 块的 signature 作为 reasoning 字段名
-                if (!signature.empty()) extra[signature] = joined_thinking;
-            }
-            else if (!assistant_text.empty())
-            {
-                openai::ChatMessageContent text_part;
-                text_part.type = openai::ChatMessageContent::Type::Text;
-                text_part.text = assistant_text;
-                wire.content.push_back(std::move(text_part));
-            }
-
-            std::vector<openai::ChatCompletionToolCall> tool_calls;
-            for (const auto& block : msg.content)
-            {
-                if (block.type != BlockType::ToolCall) continue;
-                openai::ChatCompletionToolCall call;
-                call.id = block.id;
-                call.type = "function";
-                openai_json fn = openai_json::object();
-                fn["name"] = block.name;
-                fn["arguments"] = block.arguments.dump();
-                call.function = std::move(fn);
-                tool_calls.push_back(std::move(call));
-            }
-            wire.tool_calls = std::move(tool_calls);
-
-            if (compat.deepseek && model.reasoning && !extra.contains("reasoning_content"))
-            {
-                extra["reasoning_content"] = "";
-            }
-
-            const bool has_content = !wire.content.empty() || !assistant_text.empty();
-            if (!has_content && wire.tool_calls.empty())
-            {
-                continue;  // 跳过既无内容又无工具调用的 assistant 消息
-            }
-            wire.extra = std::move(extra);
-            out.messages.push_back(std::move(wire));
-        }
-        else if (msg.role == Role::ToolResult)
-        {
-            // 连续的 toolResult 合并（镜像 TS 的游标处理）
-            std::vector<ContentBlock> image_blocks;
-            size_t j = i;
-            for (; j < messages.size() && messages[j].role == Role::ToolResult; ++j)
-            {
-                const auto& toolMsg = messages[j];
-                std::string text_result;
-                for (const auto& block : toolMsg.content)
-                {
-                    if (block.type == BlockType::Text)
-                    {
-                        if (!text_result.empty()) text_result += "\n";
-                        text_result += block.text;
-                    }
-                }
-                const bool has_images = [&]
-                {
-                    for (const auto& block : toolMsg.content)
-                    {
-                        if (block.type == BlockType::Image) return true;
-                    }
-                    return false;
-                }();
-                if (has_images)
-                {
-                    for (const auto& block : toolMsg.content)
-                    {
-                        if (block.type == BlockType::Image) image_blocks.push_back(block);
-                    }
-                }
-
-                openai::ChatMessage tool;
-                tool.role = "tool";
-                openai::ChatMessageContent part;
-                part.type = openai::ChatMessageContent::Type::Text;
-                part.text = text_result.empty() ? "(see attached image)" : text_result;
-                tool.content.push_back(std::move(part));
-                tool.tool_call_id = toolMsg.toolCallId;
-                out.messages.push_back(std::move(tool));
-            }
-            i = j - 1;
-
-            if (!image_blocks.empty() && model.supports_images())
-            {
-                openai::ChatMessage user;
-                user.role = "user";
-                openai::ChatMessageContent label;
-                label.type = openai::ChatMessageContent::Type::Text;
-                label.text = "Attached image(s) from tool result:";
-                user.content.push_back(std::move(label));
-                for (const auto& block : image_blocks)
-                {
-                    openai::ChatMessageContent img;
-                    img.type = openai::ChatMessageContent::Type::Image;
-                    img.image_url = "data:" + block.mimeType + ";base64," + block.data;
-                    user.content.push_back(std::move(img));
-                }
-                out.messages.push_back(std::move(user));
-            }
+            append_tool_results(out, messages, next);
             continue;
         }
+        ++next;
+
+        openai::ChatMessage wire;
+        if (msg.role == Role::Assistant)
+        {
+            wire = convert_assistant(msg, require_reasoning);
+        }
+        else
+        {
+            wire.role = "user";
+            for (const auto& block : msg.content)
+            {
+                if (block.type == BlockType::Text) wire.content.push_back(text_part(block.text));
+                if (block.type == BlockType::Image) wire.content.push_back(image_part(block));
+            }
+        }
+        if (!wire.content.empty() || !wire.tool_calls.empty()) out.push_back(std::move(wire));
+    }
+    return out;
+}
+
+openai::ChatCompletionRequest build_chat_request(const ModelInfo& model,
+                                                 const std::vector<Message>& messages,
+                                                 const StreamRequestOptions& opts)
+{
+    const bool deepseek_reasoning = model.reasoning && is_deepseek(model);
+    openai::ChatCompletionRequest request;
+    request.model = model.id;
+    request.messages = convert_messages(transform_messages(messages, model), opts.systemPrompt,
+                                        deepseek_reasoning);
+    request.max_tokens = opts.maxTokens;
+    request.temperature = opts.temperature;
+    request.stream_options = openai::ChatCompletionStreamOptions{true};
+    if (deepseek_reasoning)
+    {
+        const bool enabled = opts.reasoning && *opts.reasoning != ThinkingLevel::Off;
+        request.extra["thinking"] = {{"type", enabled ? "enabled" : "disabled"}};
+    }
+    if (model.reasoning && opts.reasoning)
+    {
+        const auto level = *opts.reasoning;
+        const auto it = model.thinkingLevelMap.find(level);
+        if (it != model.thinkingLevelMap.end() && it->second)
+            request.reasoning_effort = *it->second;
+        else if (level != ThinkingLevel::Off)
+            request.reasoning_effort = to_string(level);
     }
 
-    return out;
+    request.tools.reserve(opts.tools.size());
+    for (const auto& tool : opts.tools)
+    {
+        openai::ChatToolFunctionDefinition fn{tool.name, tool.description, tool.parameters};
+        request.tools.push_back({"function", std::move(fn)});
+    }
+    return request;
 }
 
 }  // namespace
@@ -411,144 +328,56 @@ class OpenAiCompletionsTransport::Impl
 {
    public:
     Impl(std::string baseUrl, std::string apiKey, std::chrono::milliseconds timeout)
-        : baseUrl_(std::move(baseUrl)),
-          apiKey_(std::move(apiKey)),
-          timeout_(timeout),
-          abort_(std::make_shared<std::atomic<bool>>(false))
+        : baseUrl_(std::move(baseUrl)), apiKey_(std::move(apiKey)), timeout_(timeout)
     {
     }
 
     void stream_chat(const ModelInfo& model, const std::vector<Message>& messages,
-                     const StreamRequestOptions& opts,
-                     const std::function<void(const StreamEvent&)>& sink)
+                     const StreamRequestOptions& opts, const StreamEventSink& sink)
     {
-        // 客户端与 abort 信号按请求更新。
         std::lock_guard<std::mutex> lock(stream_mutex_);
-        abort_ = opts.abort ? opts.abort : std::make_shared<std::atomic<bool>>(false);
-
+        const auto abort = opts.abort ? opts.abort : std::make_shared<std::atomic<bool>>(false);
         auto output = make_output(model);
         sink(StreamEvent{StreamEvent::Type::Start, -1, "", "", {}, StopReason::Stop, output});
 
-        const std::string request_api_key =
-            opts.apiKey && !opts.apiKey->empty() ? *opts.apiKey : apiKey_;
-        if (request_api_key.empty())
-        {
-            output.stopReason = StopReason::Error;
-            output.errorMessage =
-                "Missing API key. Set PI_API_KEY (or OPENAI_API_KEY) before sending a prompt.";
-            StreamEvent error;
-            error.type = StreamEvent::Type::Error;
-            error.reason = StopReason::Error;
-            error.message = output;
-            sink(error);
-            return;
-        }
+        StreamEvent terminal;
         try
         {
-            client_ = make_client(request_api_key, model);
-        }
-        catch (const std::exception& e)
-        {
-            output.stopReason = StopReason::Error;
-            output.errorMessage = e.what();
-            StreamEvent error;
-            error.type = StreamEvent::Type::Error;
-            error.reason = StopReason::Error;
-            error.message = output;
-            sink(error);
-            return;
-        }
-
-        const Compat compat = detect_compat(model);
-        const std::string systemPrompt = opts.systemPrompt;
-        const auto transformed = transform_messages(messages, model);
-        auto converted = convert_messages(model, transformed, systemPrompt, compat);
-
-        // deepseek 的顶层 thinking 字段（直接并进请求体，不做 parse/dump）
-        Json augment_config = Json::object();
-        if (model.reasoning && compat.deepseek)
-        {
-            augment_config["thinking"] = Json{
-                {"type",
-                 opts.reasoning && *opts.reasoning != ThinkingLevel::Off ? "enabled" : "disabled"}};
-        }
-        openai::ChatCompletionRequest request;
-        request.model = model.id;
-        request.messages = std::move(converted.messages);
-        request.extra = augment_config;
-        if (opts.maxTokens) request.max_tokens = *opts.maxTokens;
-        if (opts.temperature) request.temperature = *opts.temperature;
-        openai::ChatCompletionStreamOptions stream_options;
-        stream_options.include_usage = true;
-        request.stream_options = stream_options;
-        if (opts.reasoning && model.reasoning)
-        {
-            const auto level = *opts.reasoning;
-            if (level != ThinkingLevel::Off)
+            const auto& api_key = opts.apiKey && !opts.apiKey->empty() ? *opts.apiKey : apiKey_;
+            if (api_key.empty())
             {
-                const auto it = model.thinkingLevelMap.find(level);
-                request.reasoning_effort = it != model.thinkingLevelMap.end() && it->second
-                                               ? *it->second
-                                               : to_string(level);
+                throw std::runtime_error(
+                    "Missing API key. Set PI_API_KEY (or OPENAI_API_KEY) before sending a prompt.");
             }
-            else
-            {
-                const auto offIt = model.thinkingLevelMap.find(ThinkingLevel::Off);
-                if (offIt != model.thinkingLevelMap.end() && offIt->second)
-                    request.reasoning_effort = *offIt->second;
-            }
-        }
 
-        // 工具（M3 才启用，先把转换写好）
-        if (!opts.tools.empty())
-        {
-            request.tools = convert_tools(opts.tools);
-        }
-        else if (has_tool_history(messages))
-        {
-            request.tools = {};
-        }
+            openai::ClientOptions options;
+            options.api_key = api_key;
+            // 只有自定义模型使用自己的端点，内置模型始终跟随全局 baseUrl。
+            const bool custom_endpoint = model.provider == "custom" && !model.baseUrl.empty();
+            options.base_url = custom_endpoint ? model.baseUrl : baseUrl_;
+            options.timeout = timeout_;
+            openai::OpenAIClient client(std::move(options), make_curl_http_client(abort));
 
-        openai::RequestOptions request_options;
-        request_options.max_retries = static_cast<size_t>(opts.maxRetries);
-        request_options.timeout = opts.timeoutMs;
-        // 不手动注入 Authorization：客户端已用 request_api_key + use_bearer_auth 构造，
-        // 内置客户端会自行添加 "Bearer <key>"。这里重复注入会依赖服务端对重复头的处理。
-        for (const auto& [key, value] : opts.headers)
-        {
-            request_options.headers[key] = value;
-        }
-        // 注意：opts.onResponse（响应头回调）当前未实现——内置 HttpClient 接口
-        // 不向上传递原始响应头，状态码/错误信息已通过异常与错误事件携带。
-        // 若未来需要，需在 AbortableHttpClient 中把 status/headers 回传到 Impl。
-        (void)opts.onResponse;
+            openai::RequestOptions request_options;
+            request_options.max_retries = static_cast<size_t>(opts.maxRetries);
+            request_options.timeout = opts.timeoutMs;
+            request_options.headers = opts.headers;
 
-        StreamContext ctx{output, sink, model};
-
-        try
-        {
-            client_->chat().completions().stream(
-                request, [this, &ctx](const openai::ServerSentEvent& sse) -> bool
+            StreamContext ctx{output, sink, model, *abort};
+            client.chat().completions().stream(
+                build_chat_request(model, messages, opts), [this, &ctx](const SseEvent& sse)
                 { return handle_sse_event(ctx, sse); }, request_options);
 
-            for (size_t i = 0; i < ctx.output.content.size(); ++i)
+            for (size_t i = 0; i < output.content.size(); ++i)
             {
                 finish_block(ctx, static_cast<int>(i));
             }
-            if (abort_->load())
-            {
+            if (abort->load() || output.stopReason == StopReason::Aborted)
                 throw std::runtime_error("Request was aborted");
-            }
-            if (ctx.output.stopReason == StopReason::Aborted)
-            {
-                throw std::runtime_error("Request was aborted");
-            }
-            if (ctx.output.stopReason == StopReason::Error)
-            {
-                throw std::runtime_error(ctx.output.errorMessage.empty()
+            if (output.stopReason == StopReason::Error)
+                throw std::runtime_error(output.errorMessage.empty()
                                              ? "Provider returned an error stop reason"
-                                             : ctx.output.errorMessage);
-            }
+                                             : output.errorMessage);
             if (!ctx.hasFinishReason)
             {
                 throw std::runtime_error(
@@ -557,51 +386,32 @@ class OpenAiCompletionsTransport::Impl
                          ? " (" + std::to_string(ctx.malformedChunks) + " malformed chunk(s))"
                          : ""));
             }
-            StreamEvent done;
-            done.type = StreamEvent::Type::Done;
-            done.reason = ctx.output.stopReason;
-            done.message = ctx.output;
-            sink(done);
+            terminal.type = StreamEvent::Type::Done;
         }
         catch (const std::exception& e)
         {
-            ctx.output.stopReason = abort_->load() ? StopReason::Aborted : StopReason::Error;
-            ctx.output.errorMessage = e.what();
-            StreamEvent err;
-            err.type = StreamEvent::Type::Error;
-            err.reason = ctx.output.stopReason;
-            err.message = ctx.output;
-            sink(err);
+            output.stopReason = abort->load() ? StopReason::Aborted : StopReason::Error;
+            output.errorMessage = e.what();
+            terminal.type = StreamEvent::Type::Error;
         }
+        terminal.reason = output.stopReason;
+        terminal.message = std::move(output);
+        sink(terminal);
     }
 
    private:
-    std::unique_ptr<openai::OpenAIClient> make_client(const std::string& apiKey,
-                                                      const ModelInfo& model)
-    {
-        openai::ClientOptions options;
-        options.api_key = apiKey;
-        // 模型自带 baseUrl 时用它；否则跟随全局
-        // baseUrl（settings.baseUrl / PI_BASE_URL），保持既有覆盖语义。
-        const bool custom_endpoint = model.provider == "custom" && !model.baseUrl.empty();
-        options.base_url = custom_endpoint ? model.baseUrl : baseUrl_;
-        options.timeout = timeout_;
-        options.max_retries = 0;
-        options.use_bearer_auth = true;
-        return std::make_unique<openai::OpenAIClient>(options, make_http_client());
-    }
-
     struct StreamContext
     {
-        StreamContext(Message& message, const std::function<void(const StreamEvent&)>& event_sink,
-                      const ModelInfo& model_info)
-            : output(message), sink(event_sink), model(model_info)
+        StreamContext(Message& message, const StreamEventSink& event_sink,
+                      const ModelInfo& model_info, const std::atomic<bool>& abort_flag)
+            : output(message), sink(event_sink), model(model_info), abort(abort_flag)
         {
         }
 
         Message& output;
-        const std::function<void(const StreamEvent&)>& sink;
+        const StreamEventSink& sink;
         const ModelInfo& model;
+        const std::atomic<bool>& abort;
         bool hasFinishReason = false;
         int malformedChunks = 0;  // 无法解析的 SSE chunk 数（计入最终错误便于排查）
         int textBlockIndex = -1;
@@ -619,9 +429,6 @@ class OpenAiCompletionsTransport::Impl
         out.api = model.api;
         out.provider = model.provider;
         out.model = model.id;
-        out.usage = Usage{};
-        out.stopReason = StopReason::Stop;
-        out.timestamp = 0;
         return out;
     }
 
@@ -634,9 +441,9 @@ class OpenAiCompletionsTransport::Impl
         ctx.sink(event);
     }
 
-    bool handle_sse_event(StreamContext& ctx, const openai::ServerSentEvent& sse)
+    bool handle_sse_event(StreamContext& ctx, const SseEvent& sse)
     {
-        if (abort_->load()) return false;
+        if (ctx.abort.load()) return false;
 
         // 正常的流结束标记：不是 JSON，也不应计入 malformed chunk。
         if (sse.data == "[DONE]")
@@ -653,28 +460,19 @@ class OpenAiCompletionsTransport::Impl
         catch (...)
         {
             ++ctx.malformedChunks;
-            return !abort_->load();
+            return !ctx.abort.load();
         }
         if (!chunk.is_object())
         {
             ++ctx.malformedChunks;
-            return !abort_->load();
+            return !ctx.abort.load();
         }
 
         // 部分网关/代理在 200 流内用 {"error":{...}} 报错：必须显式转成错误，
         // 否则会被当成"没有 choices 的 chunk"吞掉，最终报成 finish_reason 缺失。
         if (chunk.contains("error"))
         {
-            const auto& error = chunk["error"];
-            std::string message;
-            if (error.is_object() && error.contains("message") && error["message"].is_string())
-            {
-                message = error["message"].get<std::string>();
-            }
-            else if (error.is_string())
-            {
-                message = error.get<std::string>();
-            }
+            const auto message = openai::extract_error_message(chunk);
             ctx.output.stopReason = StopReason::Error;
             ctx.output.errorMessage =
                 message.empty() ? "Provider returned an error chunk" : message;
@@ -814,7 +612,7 @@ class OpenAiCompletionsTransport::Impl
                 }
             }
         }
-        return !abort_->load();
+        return !ctx.abort.load();
     }
 
     void ensure_text_block(StreamContext& ctx)
@@ -964,45 +762,14 @@ class OpenAiCompletionsTransport::Impl
         if (reason == "stop" || reason == "end") return {StopReason::Stop, ""};
         if (reason == "length") return {StopReason::Length, ""};
         if (reason == "function_call" || reason == "tool_calls") return {StopReason::ToolUse, ""};
-        if (reason == "content_filter")
-            return {StopReason::Error, "Provider finish_reason: content_filter"};
-        if (reason == "network_error")
-            return {StopReason::Error, "Provider finish_reason: network_error"};
         return {StopReason::Error, "Provider finish_reason: " + reason};
     }
-
-    static std::vector<openai::ChatCompletionToolDefinition> convert_tools(
-        const std::vector<Tool>& tools)
-    {
-        std::vector<openai::ChatCompletionToolDefinition> out;
-        for (const auto& tool : tools)
-        {
-            openai::ChatCompletionToolDefinition def;
-            def.type = "function";
-            openai::ChatToolFunctionDefinition fn;
-            fn.name = tool.name;
-            fn.description = tool.description;
-            fn.parameters = tool.parameters;
-            def.function = fn;
-            out.push_back(std::move(def));
-        }
-        return out;
-    }
-
-    std::unique_ptr<openai::HttpClient> make_http_client();
 
     std::string baseUrl_;
     std::string apiKey_;
     std::chrono::milliseconds timeout_;
-    std::shared_ptr<std::atomic<bool>> abort_;
-    std::unique_ptr<openai::OpenAIClient> client_;
     std::mutex stream_mutex_;
 };
-
-std::unique_ptr<openai::HttpClient> OpenAiCompletionsTransport::Impl::make_http_client()
-{
-    return make_curl_http_client(abort_);
-}
 
 OpenAiCompletionsTransport::OpenAiCompletionsTransport(std::string baseUrl, std::string apiKey,
                                                        std::chrono::milliseconds timeout)
@@ -1010,10 +777,12 @@ OpenAiCompletionsTransport::OpenAiCompletionsTransport(std::string baseUrl, std:
 {
 }
 
+OpenAiCompletionsTransport::~OpenAiCompletionsTransport() = default;
+
 void OpenAiCompletionsTransport::stream_chat(const ModelInfo& model,
                                              const std::vector<Message>& messages,
                                              const StreamRequestOptions& opts,
-                                             const std::function<void(const StreamEvent&)>& sink)
+                                             const StreamEventSink& sink)
 {
     impl_->stream_chat(model, messages, opts, sink);
 }

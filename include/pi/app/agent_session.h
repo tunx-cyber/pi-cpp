@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "pi/ai/model_list.h"
+#include "pi/ai/model_registry.h"
 #include "pi/app/settings.h"
 #include "pi/harness/agent_harness.h"
 #include "pi/harness/env.h"

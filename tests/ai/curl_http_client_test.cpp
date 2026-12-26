@@ -1,9 +1,8 @@
-#include "pi/ai/curl_http_client.h"
-
 #include <gtest/gtest.h>
 
 #include <stdexcept>
 
+#include "pi/ai/openai_mini.h"
 #include "test_utils/fake_sse_server.h"
 
 namespace pi

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -11,10 +13,15 @@
 #include <string>
 #include <vector>
 
+#include "pi/ai/sse_parser.h"
+
 namespace openai
 {
 
 using json = nlohmann::json;
+
+/** 兼容 error.message、字符串 error 和顶层 message，缺失时返回空串。 */
+std::string extract_error_message(const json& payload);
 
 class OpenAIError : public std::runtime_error
 {
@@ -119,12 +126,7 @@ struct RequestOptions
     bool collect_body = true;
 };
 
-struct ServerSentEvent
-{
-    std::optional<std::string> event;
-    std::string data;
-    std::vector<std::string> raw_lines;
-};
+using ServerSentEvent = pi::SseEvent;
 
 struct ClientOptions
 {
@@ -181,3 +183,9 @@ class OpenAIClient
 };
 
 }  // namespace openai
+
+namespace pi
+{
+/** 内置的 libcurl 实现，abort 由请求方与传输层共享。 */
+std::unique_ptr<openai::HttpClient> make_curl_http_client(std::shared_ptr<std::atomic<bool>> abort);
+}  // namespace pi

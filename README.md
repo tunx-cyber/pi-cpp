@@ -92,11 +92,11 @@ REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /im
 
 ```
 include/pi/
-├── ai/       Json 别名 + TransportAdapter 接口（唯一知道 HTTP/SSE 的层）
-│             openai_transport：内置轻量 openai 客户端实现（流式 SSE/usage/thinking/工具调用/abort）
-│             model_registry：内置模型元数据（deepseek-v4-flash / deepseek-v4-pro）与同族能力推断
-│             model_list：GET /models → 可用模型列表与默认模型来源
-│             sse_parser：独立 SSE 帧解析
+├── ai/       types.h 定义消息、工具、模型信息和流式事件
+│             model_registry.h 提供内置模型元数据、同族能力推断和 GET /models
+│             transport_adapter.h 声明传输接口、OpenAI 适配器及其工厂
+│             openai_mini.h 提供轻量 OpenAI 客户端和 libcurl 客户端工厂
+│             sse_parser.h 解析 SSE 帧，json_util.h 容错解析 JSON
 ├── agent/    Agent（prompt/steer/abort/reset/subscribe/waitForIdle）
 │             agent_loop（双队列注入时机、串/并行工具批次、钩子、terminate 语义）
 │             json_schema（内置轻量 JSON Schema 校验）、subagent_tool（嵌套/事件转发/abort 链/深度轮次防护）

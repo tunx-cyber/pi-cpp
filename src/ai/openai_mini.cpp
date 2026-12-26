@@ -1,7 +1,7 @@
 #include "pi/ai/openai_mini.h"
 
-#include <algorithm>
 #include <thread>
+#include <utility>
 
 #include "pi/ai/sse_parser.h"
 
@@ -147,60 +147,6 @@ json build_chat_request_body(const ChatCompletionRequest& request, bool stream)
     return body;
 }
 
-std::string extract_error_message(const json& payload)
-{
-    if (!payload.contains("error")) return {};
-    const auto& err = payload.at("error");
-    if (err.is_object()) return err.value("message", "");
-    if (err.is_string()) return err.get<std::string>();
-    return {};
-}
-
-class SSEEventStream
-{
-   public:
-    using EventHandler = std::function<bool(const ServerSentEvent&)>;
-
-    explicit SSEEventStream(EventHandler handler = nullptr) : handler_(std::move(handler)) {}
-
-    void feed(const char* data, std::size_t size)
-    {
-        if (stopped_) return;
-        auto events = parser_.feed(data, size);
-        dispatch_events(std::move(events));
-    }
-
-    void finalize()
-    {
-        if (stopped_) return;
-        auto events = parser_.finalize();
-        dispatch_events(std::move(events));
-    }
-
-   private:
-    void dispatch_events(std::vector<pi::SseEvent>&& events)
-    {
-        if (events.empty()) return;
-        for (const auto& event : events)
-        {
-            if (stopped_) break;
-            if (handler_)
-            {
-                ServerSentEvent converted;
-                converted.event = event.event;
-                converted.data = event.data;
-                converted.raw_lines = event.rawLines;
-                const bool should_continue = handler_(converted);
-                if (!should_continue) stopped_ = true;
-            }
-        }
-    }
-
-    pi::SseParser parser_;
-    EventHandler handler_;
-    bool stopped_ = false;
-};
-
 [[noreturn]] void throw_api_error(long status, const std::string& fallback_message)
 {
     std::string message = fallback_message;
@@ -209,6 +155,21 @@ class SSEEventStream
 }
 
 }  // namespace
+
+std::string extract_error_message(const json& payload)
+{
+    if (const auto error = payload.find("error"); error != payload.end())
+    {
+        if (error->is_string()) return error->get<std::string>();
+        if (const auto message = error->find("message");
+            message != error->end() && message->is_string())
+            return message->get<std::string>();
+    }
+    if (const auto message = payload.find("message");
+        message != payload.end() && message->is_string())
+        return message->get<std::string>();
+    return {};
+}
 
 OpenAIClient::OpenAIClient(ClientOptions options, std::unique_ptr<HttpClient> http_client)
     : options_(std::move(options)), http_client_(std::move(http_client)), chat_(*this)
@@ -300,13 +261,28 @@ void ChatCompletionsResource::stream(const ChatCompletionRequest& request,
     request_options.headers["Accept"] = "text/event-stream";
     request_options.collect_body = false;
 
-    SSEEventStream stream(on_event);
-    request_options.on_chunk = [&stream](const char* data, std::size_t size)
-    { stream.feed(data, size); };
+    pi::SseParser parser;
+    bool stopped = false;
+    const auto dispatch = [&](const std::vector<pi::SseEvent>& events)
+    {
+        for (const auto& event : events)
+        {
+            if (on_event && !on_event(event))
+            {
+                stopped = true;
+                break;
+            }
+        }
+    };
+
+    request_options.on_chunk = [&](const char* data, std::size_t size)
+    {
+        if (!stopped) dispatch(parser.feed(data, size));
+    };
 
     client_.perform_request("POST", kChatCompletionsPath, body.dump(), request_options);
 
-    stream.finalize();
+    if (!stopped) dispatch(parser.finalize());
 }
 
 }  // namespace openai

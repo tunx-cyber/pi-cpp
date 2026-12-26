@@ -9,9 +9,8 @@
 #include <string>
 #include <vector>
 
-#include "pi/ai/events.h"
 #include "pi/ai/model_registry.h"
-#include "pi/ai/openai_transport.h"
+#include "pi/ai/transport_adapter.h"
 #include "test_utils/fake_sse_server.h"
 
 namespace pi
@@ -192,6 +191,35 @@ TEST_F(TransportTest, SendsThinkingDisabledWhenOff)
     EXPECT_FALSE(body.contains("reasoning_effort"));
 }
 
+TEST_F(TransportTest, PreservesRequestOverridesAndToolDefinitions)
+{
+    server_->set_script({pi_test::sse_data("[DONE]")});
+    OpenAiCompletionsTransport transport(server_->base_url(), "default-key");
+    StreamRequestOptions opts;
+    opts.apiKey = "request-key";
+    opts.headers["X-Test"] = "value";
+    opts.maxTokens = 123;
+    opts.temperature = 0.0;
+    opts.reasoning = ThinkingLevel::Xhigh;
+    opts.tools.push_back({"read", "Read a file", Json{{"type", "object"}}});
+
+    const auto result = transport.complete_chat(model_, {Message::user("read")}, opts);
+    ASSERT_EQ(result.stopReason, StopReason::Stop) << result.errorMessage;
+    const auto requests = server_->requests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_EQ(requests[0].headers.at("Authorization"), "Bearer request-key");
+    EXPECT_EQ(requests[0].headers.at("X-Test"), "value");
+    const auto body = Json::parse(requests[0].body);
+    EXPECT_EQ(body["max_tokens"], 123);
+    EXPECT_EQ(body["temperature"], 0.0);
+    EXPECT_EQ(body["reasoning_effort"], "max");
+    ASSERT_EQ(body["tools"].size(), 1u);
+    EXPECT_EQ(body["tools"][0], Json::parse(R"({
+        "type":"function",
+        "function":{"name":"read","description":"Read a file","parameters":{"type":"object"}}
+    })"));
+}
+
 TEST_F(TransportTest, StreamsThinkingBlocks)
 {
     server_->set_script({
@@ -341,6 +369,35 @@ TEST_F(TransportTest, ReturnsErrorEventOnHttpError)
     EXPECT_NE(events.back().message.errorMessage.find("bad request"), std::string::npos);
 }
 
+TEST_F(TransportTest, RequestConversionFailureEndsStreamAndAllowsReuse)
+{
+    // 工具参数包含无效 UTF-8，构造请求时 JSON 序列化会失败。
+    ContentBlock call;
+    call.type = BlockType::ToolCall;
+    call.name = "read";
+    call.id = "invalid";
+    call.arguments = Json{{"path", std::string(1, '\xff')}};
+    Message assistant;
+    assistant.role = Role::Assistant;
+    assistant.content = {call};
+
+    auto transport = make_transport();
+    EventList events;
+    transport->stream_chat(model_, {assistant}, {},
+                           [&](const StreamEvent& event) { events.push_back(event); });
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events.front().type, StreamEvent::Type::Start);
+    EXPECT_EQ(events.back().type, StreamEvent::Type::Error);
+    EXPECT_EQ(events.back().reason, StopReason::Error);
+    EXPECT_FALSE(events.back().message.errorMessage.empty());
+    EXPECT_TRUE(server_->requests().empty());
+
+    server_->set_script({pi_test::sse_data(json_delta("ok")), pi_test::sse_data("[DONE]")});
+    const auto next = transport->complete_chat(model_, {Message::user("retry")}, {});
+    EXPECT_EQ(next.stopReason, StopReason::Stop);
+    EXPECT_EQ(next.text_content(), "ok");
+}
+
 TEST_F(TransportTest, ReportsErrorChunkInsideSuccessfulStream)
 {
     // 网关/代理会在 200 流里返回 {"error":{...}}：必须转成 Error，而不是"缺少 finish_reason"
@@ -450,6 +507,41 @@ TEST_F(TransportTest, DowngradesImagesForNonVisionModel)
     const Json body = Json::parse(server_->last_request_body());
     // deepseek-v4-flash 不支持图片 → 降级为占位文本
     EXPECT_EQ(body["messages"][0]["content"], "(image omitted: model does not support images)");
+}
+
+TEST_F(TransportTest, GroupsImagesAfterConsecutiveToolResults)
+{
+    server_->set_script({pi_test::sse_data("[DONE]")});
+    const auto model = resolve_model_info("vision-model", server_->base_url());
+    ContentBlock image;
+    image.type = BlockType::Image;
+    image.mimeType = "image/png";
+    image.data = "AAAA";
+    auto first = Message::toolResult("a", "read", "one", false);
+    first.content.push_back(image);
+    auto second = Message::toolResult("b", "read", "", false);
+    image.data = "BBBB";
+    second.content = {image};
+
+    const auto result =
+        make_transport()->complete_chat(model, {first, second, Message::user("compare")}, {});
+    ASSERT_EQ(result.stopReason, StopReason::Stop) << result.errorMessage;
+    const auto body = Json::parse(server_->last_request_body());
+    const auto& messages = body["messages"];
+    ASSERT_EQ(messages.size(), 4u);
+    EXPECT_EQ(messages[0]["tool_call_id"], "a");
+    EXPECT_EQ(messages[0]["content"], "one");
+    EXPECT_EQ(messages[1]["tool_call_id"], "b");
+    EXPECT_EQ(messages[1]["content"], "(see attached image)");
+    EXPECT_EQ(messages[2]["role"], "user");
+    const auto& parts = messages[2]["content"];
+    ASSERT_EQ(parts.size(), 3u);
+    EXPECT_EQ(parts[0]["text"], "Attached image(s) from tool result:");
+    EXPECT_EQ(parts[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+    EXPECT_EQ(parts[2]["image_url"]["url"], "data:image/png;base64,BBBB");
+    EXPECT_EQ(messages[3]["content"], "compare");
+    EXPECT_FALSE(body.contains("thinking"));
+    EXPECT_FALSE(body.contains("tools"));
 }
 
 TEST_F(TransportTest, ExactEventSequenceMixedContent)
