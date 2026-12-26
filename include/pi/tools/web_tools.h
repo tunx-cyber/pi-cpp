@@ -1,0 +1,48 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "pi/agent/types.h"
+#include "pi/tools/web_search_config.h"
+
+namespace pi
+{
+
+AgentTool make_web_fetch_tool();
+AgentTool make_web_search_tool(const WebSearchConfig& searchConfig);
+
+/** web_search 结果中的一个可引用来源（镜像 dsh-tool-web 的 WebSource）。 */
+struct WebSearchSource
+{
+    std::string url;
+    std::string title;
+    std::string snippet;
+    std::string publishedAt;
+};
+
+/** 标准化搜索结果（镜像 dsh-web 的 WebSearchResult）。 */
+struct WebSearchResult
+{
+    std::string content;  // provider 生成的可选回答文本（DeepSeek 不返回）
+    std::vector<WebSearchSource> sources;
+    bool truncated = false;
+    std::string error;  // 失败信息；成功时为空
+};
+
+/** 构造联网工具请求体（声明 deepseek_web_search 服务端工具，关闭思考 = 普通联网搜索）。 */
+Json build_web_search_request(const std::string& query, const WebSearchConfig& config);
+
+/**
+ * 将 DeepSeek Anthropic Messages 响应映射为标准化搜索结果。
+ *
+ * 读取 `web_search_tool_result` 块里的 `web_search_result`（title/url/snippet/page_age）；
+ * 模型没有联网时退回回答正文，搜索失败时把 `web_search_tool_result_error` 的 error_code
+ * 作为错误返回。
+ */
+WebSearchResult map_deepseek_search_response(const Json& response, int maxResults);
+
+/** 将搜索结果格式化为面向模型的 markdown 文本（镜像 formatSearchOutput）。 */
+std::string format_search_output(const WebSearchResult& result);
+
+}  // namespace pi

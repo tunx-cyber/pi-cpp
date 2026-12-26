@@ -102,6 +102,7 @@ target_include_directories(pi_core SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/thi
 # ============ pi_tools：内置编码工具 ============
 add_library(pi_tools STATIC
   src/tools/coding_tools.cpp
+  src/tools/web_tools.cpp
 )
 target_link_libraries(pi_tools PUBLIC pi_core PRIVATE pi_build_options)
 
@@ -141,6 +142,7 @@ if(BUILD_TESTING)
     tests/harness/templates_test.cpp
     tests/app/settings_test.cpp
     tests/tools/coding_tools_test.cpp
+    tests/tools/web_tools_test.cpp
     tests/app/memory_monitor_test.cpp
     tests/app/usage_format_test.cpp
     tests/app/selection_test.cpp
