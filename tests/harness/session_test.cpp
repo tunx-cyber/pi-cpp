@@ -33,6 +33,14 @@ class SessionTest : public ::testing::Test
     std::unique_ptr<PosixFileSystem> fs_;
 };
 
+TEST(SessionStorageTest, UnopenedStorageRejectsWrites)
+{
+    JsonlSessionStorage storage;
+    const auto result = storage.append_child(SessionTreeEntry{});
+    ASSERT_FALSE(result.ok);
+    EXPECT_EQ(result.error.code, SessionErrorCode::InvalidSession);
+}
+
 TEST_F(SessionTest, RoundTripWriteOpenAndBuildContext)
 {
     JsonlSessionRepo repo(*fs_, root_ + "/sessions");

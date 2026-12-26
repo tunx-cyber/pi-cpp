@@ -33,7 +33,7 @@ std::string iso_timestamp()
     const int millis = static_cast<int>(ms % 1000);
     std::tm tm{};
     gmtime_r(&seconds, &tm);
-    char buf[40];
+    char buf[80];  // 容纳 snprintf 对各个 int 字段的最宽输出。
     snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900,
              tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, millis);
     return buf;
@@ -544,6 +544,9 @@ Result<std::string, SessionError> JsonlSessionStorage::get_leaf_id() const
 Result<std::string, SessionError> JsonlSessionStorage::append_child(SessionTreeEntry entry)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!fs_)
+        return Result<std::string, SessionError>::err_value(
+            session_error(SessionErrorCode::InvalidSession, "Session storage is not open"));
     entry.id = generate_entry_id(by_id_);
     entry.parentId = current_leaf_id_;
     entry.timestamp = iso_timestamp();

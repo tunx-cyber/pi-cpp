@@ -36,7 +36,11 @@ class JsonlSessionStorage
                                                             const std::string& cwd,
                                                             const std::string& sessionId);
 
-    SessionMetadata metadata() const { return metadata_; }
+    SessionMetadata metadata() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return metadata_;
+    }
 
     // 移动语义：open()/create() 把构造好的存储交给 Result/Session。
     // 拷贝被禁用（mutex_ 不可复制）；会话对象之间经 Session 的 shared_ptr 共享同一存储。
@@ -57,7 +61,7 @@ class JsonlSessionStorage
     /** 无锁内部实现；调用方必须已持有 mutex_。 */
     Result<void, SessionError> append_entry_locked(SessionTreeEntry entry);
 
-    FileSystem* fs_;
+    FileSystem* fs_ = nullptr;
     std::string file_path_;
     SessionMetadata metadata_;
     mutable std::mutex mutex_;
