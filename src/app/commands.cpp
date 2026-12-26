@@ -1,13 +1,12 @@
 #include "pi/app/commands.h"
 
-#include <curl/curl.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -20,7 +19,9 @@
 #include <set>
 #include <sstream>
 
+#include "pi/ai/openai_mini.h"
 #include "pi/harness/env.h"
+#include "pi/net/http_client.h"
 
 namespace pi
 {
@@ -130,35 +131,13 @@ std::optional<std::string> workspace_path(const std::string& cwd, const std::str
 
 // ---------- web fetch ----------
 
-struct CurlFetchResult
+struct FetchResult
 {
     long statusCode = 0;
     std::string body;
     std::string contentType;
     std::string error;
 };
-
-struct CurlWriteContext
-{
-    std::string body;
-    size_t maxBytes = 0;
-};
-
-size_t curl_write_callback(char* ptr, size_t size, size_t nmemb, void* userdata)
-{
-    const size_t total = size * nmemb;
-    auto* ctx = static_cast<CurlWriteContext*>(userdata);
-    // 超过上限返回 0，让 curl 报 CURLE_WRITE_ERROR 并停止接收
-    if (total > ctx->maxBytes || ctx->body.size() + total > ctx->maxBytes) return 0;
-    ctx->body.append(ptr, total);
-    return total;
-}
-
-int curl_progress_callback(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
-{
-    const auto* signal = static_cast<const std::atomic<bool>*>(clientp);
-    return signal && signal->load() ? 1 : 0;
-}
 
 /** 按 UTF-8 字符边界截断到最多 max_chars 个字符，不会切断多字节字符。 */
 std::string truncate_utf8_chars(const std::string& text, size_t max_chars)
@@ -189,79 +168,31 @@ std::string truncate_utf8_chars(const std::string& text, size_t max_chars)
     return text.substr(0, i);
 }
 
-/**
- * HTTP/HTTPS GET（libcurl）。仅允许 http/https；支持重定向、超时、大小上限、
- * abort 感知（progress callback 检查 signal）。不得抛异常——失败以 CurlFetchResult::error 返回。
- */
-CurlFetchResult fetch_url(const std::string& url, int timeout_seconds, size_t max_bytes,
-                          const std::shared_ptr<std::atomic<bool>>& signal)
+FetchResult fetch_url(const std::string& url, int timeout_seconds, size_t max_bytes,
+                      const std::shared_ptr<std::atomic<bool>>& signal)
 {
-    CurlFetchResult result;
-    // scheme 大小写不敏感（LLM 可能输出 Https://…），其余部分按原样交给 curl
-    std::string lower_prefix = url.substr(0, 8);
-    std::transform(lower_prefix.begin(), lower_prefix.end(), lower_prefix.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (lower_prefix.rfind("http://", 0) != 0 && lower_prefix.rfind("https://", 0) != 0)
+    FetchResult result;
+    net::HttpRequest req;
+    req.method = "GET";
+    req.url = url;
+    req.headers["User-Agent"] = "pi-cpp-fetch/1.0";
+    req.timeout = std::chrono::seconds(timeout_seconds);
+    req.max_body_bytes = max_bytes;
+    req.max_redirects = 5;
+    req.allow_cross_origin_redirects = true;
+    req.accept_compression = true;
+    try
     {
-        result.error = "only http/https URLs are supported";
-        return result;
+        auto response = net::make_http_client(signal)->request(req);
+        result.statusCode = response.status_code;
+        result.body = std::move(response.body);
+        if (auto it = response.headers.find("content-type"); it != response.headers.end())
+            result.contentType = it->second;
     }
-
-    CURL* curl = curl_easy_init();
-    if (!curl)
+    catch (const std::exception& e)
     {
-        result.error = "curl_easy_init failed";
-        return result;
+        result.error = signal && signal->load() ? "aborted" : e.what();
     }
-
-    CurlWriteContext ctx;
-    ctx.maxBytes = max_bytes;
-
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
-    // 重定向只允许 http/https（默认还含 ftp/ftps）
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_seconds) * 1000L);
-    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "pi-cpp-fetch/1.0");
-    // 环境代理直连本机回环（libcurl 不像 curl CLI 默认绕过代理，否则本地服务会被转发到代理）
-    curl_easy_setopt(curl, CURLOPT_NOPROXY, "localhost,127.0.0.1");
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_callback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
-    // abort 感知：progress callback 返回 1 会让 curl 以 CURLE_ABORTED_BY_CALLBACK 终止
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_progress_callback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, signal.get());
-
-    const CURLcode res = curl_easy_perform(curl);
-    if (res == CURLE_OK)
-    {
-        long status = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        result.statusCode = status;
-        char* contentType = nullptr;
-        if (curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &contentType) == CURLE_OK && contentType)
-        {
-            result.contentType = contentType;
-        }
-    }
-    else if (res == CURLE_ABORTED_BY_CALLBACK)
-    {
-        result.error = "aborted";
-    }
-    else if (res == CURLE_WRITE_ERROR)
-    {
-        result.error = "response too large (max " + std::to_string(max_bytes) + " bytes)";
-    }
-    else
-    {
-        result.error = curl_easy_strerror(res);
-    }
-
-    result.body = std::move(ctx.body);
-    curl_easy_cleanup(curl);
     return result;
 }
 
@@ -282,7 +213,7 @@ std::string hostname_of(const std::string& url)
 /**
  * DeepSeek 原生 web search：经 Anthropic 兼容 Messages API 声明 deepseek_web_search
  * 服务端工具（见 web_tools 指南），由服务端完成检索，客户端只解析 web_search_tool_result 块。
- * 不得抛异常——失败以 WebSearchResult::error 返回；abort 经 progress callback 中止。
+ * 请求失败时通过 WebSearchResult::error 返回原因。
  */
 WebSearchResult deepseek_web_search(const std::string& query, const std::string& apiKey,
                                     const std::shared_ptr<std::atomic<bool>>& signal,
@@ -301,98 +232,45 @@ WebSearchResult deepseek_web_search(const std::string& query, const std::string&
     {
         base_url = env;
     }
-    const std::string endpoint = base_url + "/messages";
-
-    const std::string body_json = build_web_search_request(query, config).dump();
-
-    CURL* curl = curl_easy_init();
-    if (!curl)
-    {
-        result.error = "curl_easy_init failed";
-        return result;
-    }
-
-    // 官方端点期望 x-api-key；Anthropic 兼容代理可能期望 Authorization——两者都发。
-    struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, ("x-api-key: " + apiKey).c_str());
-    headers = curl_slist_append(headers, ("authorization: Bearer " + apiKey).c_str());
-    headers = curl_slist_append(
-        headers, ("anthropic-version: " + std::string(kWebSearchApiVersion)).c_str());
-    headers = curl_slist_append(headers, "content-type: application/json");
-    headers = curl_slist_append(headers, "accept: application/json");
-
-    CurlWriteContext ctx;
-    ctx.maxBytes = 5 * 1024 * 1024;  // 5MB
-
-    curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_json.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body_json.size()));
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 30000L);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_callback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_progress_callback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, signal.get());
-
-    const CURLcode res = curl_easy_perform(curl);
-    long status = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-
-    if (res == CURLE_ABORTED_BY_CALLBACK)
-    {
-        result.error = "aborted";
-        return result;
-    }
-    if (res != CURLE_OK)
-    {
-        result.error = std::string("search request failed: ") + curl_easy_strerror(res);
-        return result;
-    }
-    if (status < 200 || status >= 300)
-    {
-        std::string message = "DeepSeek search API error (HTTP " + std::to_string(status) + ")";
-        try
-        {
-            const Json err = Json::parse(ctx.body);
-            std::string detail;
-            if (err.contains("error"))
-            {
-                if (err["error"].is_string())
-                    detail = err["error"].get<std::string>();
-                else if (err["error"].is_object() && err["error"].contains("message") &&
-                         err["error"]["message"].is_string())
-                    detail = err["error"]["message"].get<std::string>();
-            }
-            else if (err.contains("message") && err["message"].is_string())
-            {
-                detail = err["message"].get<std::string>();
-            }
-            if (!detail.empty()) message = detail;
-        }
-        catch (...)
-        {
-        }
-        result.error = message;
-        return result;
-    }
-
-    Json response;
     try
     {
-        response = Json::parse(ctx.body);
-    }
-    catch (...)
-    {
-        result.error = "DeepSeek returned an unprocessable response body";
-        return result;
-    }
+        net::HttpRequest req;
+        req.method = "POST";
+        req.url = base_url + "/messages";
+        req.body = build_web_search_request(query, config).dump();
+        // 兼容 DeepSeek 官方端点及使用 Bearer 鉴权的代理。
+        req.headers = {{"x-api-key", apiKey},
+                       {"authorization", "Bearer " + apiKey},
+                       {"anthropic-version", kWebSearchApiVersion},
+                       {"content-type", "application/json"},
+                       {"accept", "application/json"}};
+        req.timeout = std::chrono::seconds(30);
+        req.max_body_bytes = 5 * 1024 * 1024;
 
-    return map_deepseek_search_response(response, config.maxResults);
+        const auto response = net::make_http_client(signal)->request(req);
+        const auto payload = Json::parse(response.body, nullptr, false);
+        if (response.status_code / 100 != 2)
+        {
+            result.error = openai::extract_error_message(payload);
+            if (result.error.empty())
+                result.error =
+                    "DeepSeek search API error (HTTP " + std::to_string(response.status_code) + ")";
+        }
+        else if (payload.is_discarded())
+        {
+            result.error = "DeepSeek returned an unprocessable response body";
+        }
+        else
+        {
+            return map_deepseek_search_response(payload, config.maxResults);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        result.error = signal && signal->load() ? "aborted"
+                                                : std::string("search request failed: ") + e.what();
+    }
+    return result;
 }
 
 }  // namespace

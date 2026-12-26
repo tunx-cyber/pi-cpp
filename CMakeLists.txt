@@ -51,7 +51,7 @@ if(BUILD_TESTING)
     GIT_PROGRESS   TRUE
   )
 endif()
-find_package(CURL REQUIRED)
+# HTTP/1.1 使用 POSIX socket，OpenSSL 负责 TLS，zlib 可选。
 find_package(OpenSSL 1.1.1 REQUIRED)
 find_package(ZLIB QUIET)
 find_package(Threads REQUIRED)
@@ -89,7 +89,7 @@ set(PI_CORE_SOURCES
 add_library(pi_core STATIC ${PI_CORE_SOURCES})
 target_include_directories(pi_core PUBLIC include)
 target_link_libraries(pi_core PUBLIC
-  CURL::libcurl Threads::Threads
+  Threads::Threads
   PRIVATE OpenSSL::SSL OpenSSL::Crypto pi_build_options
 )
 if(ZLIB_FOUND)

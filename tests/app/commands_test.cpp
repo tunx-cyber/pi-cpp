@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "test_utils/fake_http_server.h"
+#include "test_utils/scoped_env_var.h"
 
 namespace pi
 {
@@ -209,6 +210,39 @@ TEST(CodingToolsTest, WebFetchLiveInternet)
     const auto& text = result.content.front().text;
     EXPECT_NE(text.find("status: 200"), std::string::npos);
     EXPECT_NE(text.find("Example Domain"), std::string::npos);
+}
+
+TEST(CodingToolsTest, WebSearchSendsAuthenticatedJsonAndPreservesServerErrors)
+{
+    pi_test::ScopedEnvVar clear_override("DEEPSEEK_SEARCH_BASE_URL");
+    pi_test::FakeHttpServer server;
+    WebSearchConfig config;
+    config.baseUrl = server.base_url();
+    const auto tools = make_coding_tools(".", "test-key", config);
+    const auto search = std::find_if(tools.begin(), tools.end(), [](const AgentTool& tool)
+                                     { return tool.name == "web_search"; });
+    ASSERT_NE(search, tools.end());
+    server.set_handler([](const auto&, const auto&)
+                       { return R"({"content":[{"type":"text","text":"result from server"}]})"; });
+    const auto result = run_tool(*search, Json{{"query", "hello"}});
+    ASSERT_FALSE(result.content.empty());
+    EXPECT_NE(result.content.front().text.find("result from server"), std::string::npos);
+    const auto requests = server.requests();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto& request = requests.front();
+    EXPECT_EQ(request.method, "POST");
+    EXPECT_EQ(request.path, "/v1/messages");
+    EXPECT_EQ(request.headers.at("x-api-key"), "test-key");
+    EXPECT_EQ(request.headers.at("authorization"), "Bearer test-key");
+    EXPECT_EQ(request.headers.at("anthropic-version"), "2023-06-01");
+    EXPECT_EQ(Json::parse(request.body), build_web_search_request("hello", config));
+
+    server.set_handler([](const auto&, const auto&)
+                       { return R"({"error":{"message":"invalid credentials"}})"; });
+    server.set_status(401);
+    const auto error = run_tool(*search, Json{{"query", "hello"}});
+    ASSERT_FALSE(error.content.empty());
+    EXPECT_EQ(error.content.front().text, "[web_search error] invalid credentials");
 }
 
 TEST(CodingToolsTest, BuildWebSearchRequestDeclaresServerTool)
