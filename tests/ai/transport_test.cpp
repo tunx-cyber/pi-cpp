@@ -11,7 +11,7 @@
 
 #include "pi/ai/model_registry.h"
 #include "pi/ai/transport_adapter.h"
-#include "test_utils/fake_sse_server.h"
+#include "test_utils/fake_http_server.h"
 
 namespace pi
 {
@@ -46,7 +46,7 @@ struct EventCollector
     }
 };
 
-std::string json_delta(std::string content)
+std::string json_delta(const std::string& content)
 {
     return std::string(
                "{\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\","
@@ -78,7 +78,7 @@ class TransportTest : public ::testing::Test
    protected:
     void SetUp() override
     {
-        server_ = std::make_unique<pi_test::FakeSseServer>();
+        server_ = std::make_unique<pi_test::FakeHttpServer>();
         model_ = *get_model("deepseek-v4-flash");
     }
 
@@ -88,7 +88,7 @@ class TransportTest : public ::testing::Test
                                                  std::chrono::milliseconds(5000));
     }
 
-    std::unique_ptr<pi_test::FakeSseServer> server_;
+    std::unique_ptr<pi_test::FakeHttpServer> server_;
     ModelInfo model_;
 };
 

@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-#include "test_utils/fake_sse_server.h"
+#include "test_utils/fake_http_server.h"
 
 namespace pi
 {
@@ -176,7 +176,7 @@ TEST(ModelListTest, ReportsInvalidResponseShape)
 
 TEST(ModelListTest, RequestsModelsEndpointWithBearerToken)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler(
         [](const std::string&, const std::map<std::string, std::string>&)
         { return std::string(R"({"object":"list","data":[{"id":"m-one"},{"id":"m-two"}]})"); });
@@ -199,7 +199,7 @@ TEST(ModelListTest, RequestsModelsEndpointWithBearerToken)
 
 TEST(ModelListTest, SurfacesHttpFailureAsError)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
                        { return std::string(R"({"error":{"message":"bad key"}})"); });
     // set_handler 会把状态重置为 200，状态需在 handler 之后设置

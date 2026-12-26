@@ -1,24 +1,19 @@
 #include "pi/app/commands.h"
 
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <chrono>
 #include <cstdlib>
-#include <cstring>
 
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <thread>
+
+#include "test_utils/fake_http_server.h"
 
 namespace pi
 {
@@ -43,101 +38,6 @@ const AgentTool& web_fetch_tool()
         tools.begin(), tools.end(), [](const AgentTool& tool) { return tool.name == "web_fetch"; });
     return *it;
 }
-
-/** 极简本地 HTTP/1.1 服务器：绑定 127.0.0.1 随机端口，串行处理请求。
- *  handler(path) 返回完整响应字符串；返回空串则挂起不响应（用于超时/中断场景）。
- *  仅供测试 web_fetch 的真实 libcurl 路径，不依赖外网。 */
-class LocalHttpServer
-{
-   public:
-    explicit LocalHttpServer(std::function<std::string(const std::string&)> handler)
-        : handler_(std::move(handler))
-    {
-        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (listen_fd_ < 0) throw std::runtime_error("LocalHttpServer: socket failed");
-        const int one = 1;
-        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = 0;
-        if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-            ::listen(listen_fd_, 8) != 0)
-        {
-            ::close(listen_fd_);
-            throw std::runtime_error("LocalHttpServer: bind/listen failed");
-        }
-        socklen_t addr_len = sizeof(addr);
-        ::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &addr_len);
-        port_ = ntohs(addr.sin_port);
-        thread_ = std::thread([this] { serve(); });
-    }
-
-    ~LocalHttpServer()
-    {
-        stop_ = true;
-        ::shutdown(listen_fd_, SHUT_RDWR);
-        ::close(listen_fd_);
-        if (thread_.joinable()) thread_.join();
-    }
-
-    LocalHttpServer(const LocalHttpServer&) = delete;
-    LocalHttpServer& operator=(const LocalHttpServer&) = delete;
-
-    int port() const { return port_; }
-
-    std::string url(const std::string& path) const
-    {
-        return "http://127.0.0.1:" + std::to_string(port_) + path;
-    }
-
-   private:
-    void serve()
-    {
-        while (!stop_.load())
-        {
-            const int client = ::accept(listen_fd_, nullptr, nullptr);
-            if (client < 0) break;
-            char buf[4096];
-            const ssize_t n = ::read(client, buf, sizeof(buf) - 1);
-            std::string path;
-            if (n > 0)
-            {
-                buf[n] = '\0';
-                const std::string request(buf);
-                const size_t first_space = request.find(' ');
-                const size_t second_space = request.find(' ', first_space + 1);
-                if (first_space != std::string::npos && second_space != std::string::npos)
-                {
-                    path = request.substr(first_space + 1, second_space - first_space - 1);
-                }
-            }
-            const std::string response = handler_(path);
-            if (!response.empty())
-            {
-#ifdef __APPLE__
-                const int one = 1;
-                ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
-                // MSG_NOSIGNAL（Linux）避免对端已关闭时 SIGPIPE 杀死测试进程
-                const int send_flags =
-#ifdef MSG_NOSIGNAL
-                    MSG_NOSIGNAL;
-#else
-                    0;
-#endif
-                ::send(client, response.data(), response.size(), send_flags);
-            }
-            ::close(client);
-        }
-    }
-
-    std::function<std::string(const std::string&)> handler_;
-    int listen_fd_ = -1;
-    int port_ = 0;
-    std::thread thread_;
-    std::atomic<bool> stop_{false};
-};
 
 TEST(CodingToolsTest, BuildDirectoryUsesProjectRootWorkspace)
 {
@@ -173,7 +73,7 @@ TEST(CodingToolsTest, WebFetchRejectsNonHttpUrls)
 
 TEST(CodingToolsTest, WebFetchReturnsBodyAndContentType)
 {
-    LocalHttpServer server(
+    pi_test::FakeHttpServer server(
         [](const std::string& path) -> std::string
         {
             if (path == "/hello")
@@ -194,8 +94,9 @@ TEST(CodingToolsTest, WebFetchReturnsBodyAndContentType)
 
 TEST(CodingToolsTest, WebFetchPassesThroughHttpErrorStatus)
 {
-    LocalHttpServer server([](const std::string&) -> std::string
-                           { return "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope"; });
+    pi_test::FakeHttpServer server(
+        [](const std::string&) -> std::string
+        { return "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope"; });
     const auto result = run_tool(web_fetch_tool(), Json{{"url", server.url("/missing")}});
     ASSERT_FALSE(result.content.empty());
     const auto& text = result.content.front().text;
@@ -206,7 +107,7 @@ TEST(CodingToolsTest, WebFetchPassesThroughHttpErrorStatus)
 
 TEST(CodingToolsTest, WebFetchTruncatesToUtf8CharBoundary)
 {
-    LocalHttpServer server(
+    pi_test::FakeHttpServer server(
         [](const std::string&) -> std::string
         {
             // "你好π"= 3 字符 × 3 字节 = 9 字节；22 组 = 198 字节（66 字符），
@@ -232,7 +133,7 @@ TEST(CodingToolsTest, WebFetchTruncatesToUtf8CharBoundary)
 
 TEST(CodingToolsTest, WebFetchFollowsRedirects)
 {
-    LocalHttpServer server(
+    pi_test::FakeHttpServer server(
         [](const std::string& path) -> std::string
         {
             if (path == "/redirect")
@@ -254,13 +155,8 @@ TEST(CodingToolsTest, WebFetchFollowsRedirects)
 
 TEST(CodingToolsTest, WebFetchAbortsWhenSignalSet)
 {
-    LocalHttpServer server(
-        [](const std::string&) -> std::string
-        {
-            // 挂住连接，让 curl 的 progress 回调观察到 abort 信号（预置为 true）
-            std::this_thread::sleep_for(std::chrono::milliseconds(2000));
-            return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
-        });
+    pi_test::FakeHttpServer server([](const std::string&) -> std::string
+                                   { return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"; });
     const auto signal = std::make_shared<std::atomic<bool>>(true);
     const auto result = run_tool(web_fetch_tool(), Json{{"url", server.url("/big")}}, signal);
     ASSERT_FALSE(result.content.empty());
@@ -269,7 +165,7 @@ TEST(CodingToolsTest, WebFetchAbortsWhenSignalSet)
 
 TEST(CodingToolsTest, WebFetchTimesOut)
 {
-    LocalHttpServer server(
+    pi_test::FakeHttpServer server(
         [](const std::string&) -> std::string
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(1500));
@@ -283,8 +179,8 @@ TEST(CodingToolsTest, WebFetchTimesOut)
 
 TEST(CodingToolsTest, WebFetchAcceptsMixedCaseScheme)
 {
-    LocalHttpServer server([](const std::string&) -> std::string
-                           { return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"; });
+    pi_test::FakeHttpServer server([](const std::string&) -> std::string
+                                   { return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"; });
     // LLM 可能输出大写开头的 scheme，大小写不敏感
     const std::string url = "Http://127.0.0.1:" + std::to_string(server.port()) + "/hello";
     const auto result = run_tool(web_fetch_tool(), Json{{"url", url}});

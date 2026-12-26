@@ -3,7 +3,7 @@
 #include <stdexcept>
 
 #include "pi/ai/openai_mini.h"
-#include "test_utils/fake_sse_server.h"
+#include "test_utils/fake_http_server.h"
 
 namespace pi
 {
@@ -11,7 +11,7 @@ namespace
 {
 TEST(CurlHttpClientTest, CallbackFailureIsRethrownAndClientCanBeReused)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_script({"data: hello\n\n"});
     auto client = make_curl_http_client(std::make_shared<std::atomic<bool>>(false));
     openai::HttpRequest request;
@@ -27,7 +27,7 @@ TEST(CurlHttpClientTest, CallbackFailureIsRethrownAndClientCanBeReused)
 
 TEST(CurlHttpClientTest, PreservesErrorBodyForNonStreamingRequests)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
                        { return std::string(R"({"error":{"message":"boom"}})"); });
     server.set_status(400);

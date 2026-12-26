@@ -11,7 +11,7 @@
 #include <string>
 
 #include "pi/ai/model_registry.h"
-#include "test_utils/fake_sse_server.h"
+#include "test_utils/fake_http_server.h"
 
 namespace pi
 {
@@ -88,7 +88,7 @@ class ScopedHome
 
 TEST(AgentSessionModelsTest, ListsModelsFromOpenAiCompatibleEndpoint)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler(
         [](const std::string&, const std::map<std::string, std::string>&)
         { return std::string(R"({"object":"list","data":[{"id":"model-a"},{"id":"model-b"}]})"); });
@@ -112,7 +112,7 @@ TEST(AgentSessionModelsTest, ListsModelsFromOpenAiCompatibleEndpoint)
 
 TEST(AgentSessionModelsTest, ReportsEndpointFailureWithoutThrowing)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
                        { return std::string(R"({"error":{"message":"service unavailable"}})"); });
     server.set_status(503);
@@ -130,7 +130,7 @@ TEST(AgentSessionModelsTest, ReportsEndpointFailureWithoutThrowing)
 
 TEST(AgentSessionModelsTest, ResolvesDefaultModelFromEndpoint)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler(
         [](const std::string&, const std::map<std::string, std::string>&)
         { return std::string(R"({"object":"list","data":[{"id":"model-a"},{"id":"model-b"}]})"); });
@@ -158,7 +158,7 @@ TEST(AgentSessionModelsTest, ResolvesDefaultModelFromEndpoint)
 TEST(AgentSessionModelsTest, SkipsNonChatModelsWhenPickingDefault)
 {
     // 端点把语音/向量模型排在前面时，默认模型应选第一个对话模型
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler(
         [](const std::string&, const std::map<std::string, std::string>&)
         {
@@ -182,7 +182,7 @@ TEST(AgentSessionModelsTest, SkipsNonChatModelsWhenPickingDefault)
 TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointListsIt)
 {
     // 换 baseUrl 后旧模型（deepseek-flash）不在新端点列表里：改用端点第一个模型并提示
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler(
         [](const std::string&, const std::map<std::string, std::string>&)
         {
@@ -208,7 +208,7 @@ TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointListsIt)
 
 TEST(AgentSessionModelsTest, NotifiesWhenConfiguredModelMissingFromEndpoint)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler(
         [](const std::string&, const std::map<std::string, std::string>&) {
             return std::string(
@@ -233,7 +233,7 @@ TEST(AgentSessionModelsTest, NotifiesWhenConfiguredModelMissingFromEndpoint)
 
 TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointIsUnavailable)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
                        { return std::string(R"({"error":{"message":"service unavailable"}})"); });
     server.set_status(503);
@@ -256,7 +256,7 @@ TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointIsUnavailable)
 
 TEST(AgentSessionModelsTest, EnsureModelReportsEndpointFailure)
 {
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
                        { return std::string(R"({"error":{"message":"service unavailable"}})"); });
     server.set_status(503);
@@ -277,7 +277,7 @@ TEST(AgentSessionModelsTest, EnsureModelReportsEndpointFailure)
 TEST(AgentSessionModelsTest, RemoteModelInheritsFamilyCapabilities)
 {
     // 端点只返回 id：默认模型仍应带上 reasoning/thinking 映射，而不是被当成纯文本模型
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler(
         [](const std::string&, const std::map<std::string, std::string>&)
         { return std::string(R"({"object":"list","data":[{"id":"deepseek-flash"}]})"); });
@@ -346,7 +346,7 @@ TEST(AgentSessionModelsTest, DoesNotWriteSettingsJson)
     ScopedEnvVar pi_model("PI_MODEL");
     ScopedCurrentPath cwd(home.path());
 
-    pi_test::FakeSseServer server;
+    pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
                        { return std::string(R"({"object":"list","data":[{"id":"model-a"}]})"); });
 

@@ -1,7 +1,6 @@
 #pragma once
 
-// 脚本化 SSE 测试服务器：POSIX socket 监听 127.0.0.1，按脚本返回 SSE 帧。
-// 支持逐帧延迟（测试 abort 竞态）与请求体断言。
+// 监听 127.0.0.1 的 HTTP 测试服务器，支持原始响应、脚本化 SSE 和请求体断言。
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -9,14 +8,16 @@
 #include <unistd.h>
 
 #include <chrono>
-#include <condition_variable>
+#include <cstdio>
 
 #include <atomic>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace pi_test
@@ -30,10 +31,12 @@ struct FakeRequest
     std::string body;
 };
 
-class FakeSseServer
+class FakeHttpServer
 {
    public:
-    FakeSseServer() : running_(true)
+    // raw(path) 可以直接提供完整的 HTTP 报文，包括手工构造的错误响应。
+    explicit FakeHttpServer(std::function<std::string(const std::string&)> raw = {})
+        : raw_(std::move(raw))
     {
         listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
         if (listen_fd_ < 0) throw std::runtime_error("socket() failed");
@@ -59,7 +62,7 @@ class FakeSseServer
         accept_thread_ = std::thread([this] { accept_loop(); });
     }
 
-    ~FakeSseServer()
+    ~FakeHttpServer()
     {
         running_ = false;
         shutdown(listen_fd_, SHUT_RDWR);
@@ -72,7 +75,11 @@ class FakeSseServer
     }
 
     int port() const { return port_; }
-    std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/v1"; }
+    std::string url(const std::string& path) const
+    {
+        return "http://127.0.0.1:" + std::to_string(port_) + path;
+    }
+    std::string base_url() const { return url("/v1"); }
 
     /**
      * 脚本模式：chunks 为依次发送的原始字节（每个 chunk 后带延迟）。
@@ -180,16 +187,31 @@ class FakeSseServer
         FakeRequest request;
         parse_request(request_raw, request);
 
+        if (raw_)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                requests_.push_back(request);
+            }
+            send_all(fd, raw_(request.path));
+            close(fd);
+            return;
+        }
+
         std::string response_body;
-        int status;
+        std::vector<std::string> chunks;
         std::chrono::milliseconds delay;
+        int status;
+        Mode mode;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             requests_.push_back(request);
             status = status_;
-            if (mode_ == Mode::Script)
+            mode = mode_;
+            if (mode == Mode::Script)
             {
-                response_body.clear();
+                chunks = chunks_;
+                delay = chunk_delay_;
             }
             else
             {
@@ -203,13 +225,12 @@ class FakeSseServer
                     status = 500;
                 }
             }
-            delay = chunk_delay_;
         }
 
         std::string response =
             "HTTP/1.1 " + std::to_string(status) + " " + (status == 200 ? "OK" : "Error") + "\r\n";
         response += "Content-Type: text/event-stream\r\n";
-        if (mode_ == Mode::Script)
+        if (mode == Mode::Script)
         {
             response += "Transfer-Encoding: chunked\r\n";
         }
@@ -220,14 +241,8 @@ class FakeSseServer
         response += "Connection: close\r\n\r\n";
         send_all(fd, response);
 
-        if (mode_ == Mode::Script)
+        if (mode == Mode::Script)
         {
-            std::vector<std::string> chunks;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                chunks = chunks_;
-                delay = chunk_delay_;
-            }
             for (const auto& chunk : chunks)
             {
                 if (!running_) break;
@@ -304,6 +319,7 @@ class FakeSseServer
         return buf;
     }
 
+    const std::function<std::string(const std::string&)> raw_;
     int listen_fd_ = -1;
     int port_ = 0;
     std::atomic<bool> running_{true};
