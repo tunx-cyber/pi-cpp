@@ -9,8 +9,8 @@
 
 #include "pi/agent/subagent_tool.h"
 #include "pi/ai/model_registry.h"
-#include "pi/app/commands.h"
 #include "pi/harness/skills.h"
+#include "pi/tools/coding_tools.h"
 
 namespace pi
 {

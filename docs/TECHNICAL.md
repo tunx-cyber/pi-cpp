@@ -401,7 +401,7 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 |---|---|
 | 内置模型 | `src/ai/model_registry.cpp` 的 `models()`（只读表，没有运行时注册） |
 | 端点兼容 | `src/ai/openai_transport.cpp` 的 `is_deepseek`（只有 DeepSeek/通用两类，新增 provider 时再加分支并补测试） |
-| 编码工具 | `src/app/commands.cpp` 的 `make_coding_tools`（schema 由内置 JSON Schema 校验器自动校验；`executionMode=Sequential` 可强制串行）。web_fetch 和 web_search 复用网络层，详见 §12.1 第 7 条契约 |
+| 编码工具 | `src/tools/coding_tools.cpp` 的 `make_coding_tools`（schema 由内置 JSON Schema 校验器自动校验；`executionMode=Sequential` 可强制串行）。web_fetch 和 web_search 复用网络层，详见 §12.1 第 7 条契约 |
 | slash 命令 | `src/app/repl_commands.cpp` 的 `handle_command`（按现有 if 链追加）；用户模板放 `~/.pi-cpp/templates/<name>.md` |
 | 会话 JSONL 格式 | `src/harness/session.cpp`（version-3 头部；格式变更必须兼容旧文件，`session_entry_from_json` 负责解析） |
 

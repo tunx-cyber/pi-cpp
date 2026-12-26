@@ -99,20 +99,25 @@ endif()
 # vendored nlohmann/json（见 third_party/nlohmann_json/README.md）
 target_include_directories(pi_core SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann_json)
 
+# ============ pi_tools：内置编码工具 ============
+add_library(pi_tools STATIC
+  src/tools/coding_tools.cpp
+)
+target_link_libraries(pi_tools PUBLIC pi_core PRIVATE pi_build_options)
+
 # ============ picpp：终端可执行 ============
 add_executable(picpp
   apps/repl/main.cpp
   src/app/settings.cpp
   src/app/images.cpp
   src/app/memory_monitor.cpp
-  src/app/commands.cpp
   src/app/repl.cpp
   src/app/repl_commands.cpp
   src/app/conversation_format.cpp
   src/app/terminal_input.cpp
   src/app/agent_session.cpp
 )
-target_link_libraries(picpp PRIVATE pi_core pi_build_options)
+target_link_libraries(picpp PRIVATE pi_tools pi_build_options)
 target_include_directories(picpp SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 
 if(BUILD_TESTING)
@@ -135,7 +140,7 @@ if(BUILD_TESTING)
     tests/harness/skills_test.cpp
     tests/harness/templates_test.cpp
     tests/app/settings_test.cpp
-    tests/app/commands_test.cpp
+    tests/tools/coding_tools_test.cpp
     tests/app/memory_monitor_test.cpp
     tests/app/usage_format_test.cpp
     tests/app/selection_test.cpp
@@ -143,7 +148,6 @@ if(BUILD_TESTING)
     tests/app/conversation_format_test.cpp
     tests/app/agent_session_test.cpp
     src/app/settings.cpp
-    src/app/commands.cpp
     src/app/memory_monitor.cpp
     src/app/agent_session.cpp
     src/app/conversation_format.cpp
@@ -154,7 +158,7 @@ if(BUILD_TESTING)
   if(ZLIB_FOUND)
     target_compile_definitions(pi_tests PRIVATE PI_HAVE_ZLIB=1)
   endif()
-  target_link_libraries(pi_tests PRIVATE pi_core gtest_main pi_build_options)
+  target_link_libraries(pi_tests PRIVATE pi_tools gtest_main pi_build_options)
 
   enable_testing()
   add_test(NAME pi_tests COMMAND pi_tests)
