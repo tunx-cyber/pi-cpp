@@ -297,6 +297,53 @@ TEST(AgentSessionModelsTest, RemoteModelInheritsFamilyCapabilities)
     EXPECT_FALSE(session.model().thinkingLevelMap.empty());
 }
 
+TEST(AgentSessionModelsTest, SubagentUsesCurrentModelAndThinkingAfterSwitchAndResume)
+{
+    ScopedHome home;
+    pi_test::FakeHttpServer server;
+    server.set_handler(
+        [turn = 0](const auto&, const auto&) mutable
+        {
+            if (turn++ % 3 == 0)
+            {
+                return pi_test::sse_data(
+                    R"({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"task","function":{"name":"subagent","arguments":"{\"prompt\":\"child\"}"}}]},"finish_reason":"tool_calls"}]})");
+            }
+            return pi_test::sse_data(
+                R"({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})");
+        });
+
+    Settings settings;
+    settings.model = "deepseek-v4-flash";
+    settings.baseUrl = server.base_url();
+    settings.apiKey = "test-key";
+    settings.sessionsRoot = home.path() + "/sessions";
+    AgentSession session(settings, home.path());
+    session.new_session();
+    session.set_tools({});
+    const auto first = session.current_session_id();
+    session.set_model("deepseek-v4-pro");
+    session.set_thinking(ThinkingLevel::High);
+    session.prompt("first");
+
+    session.new_session();
+    session.set_model("deepseek-v4-flash");
+    session.set_thinking(ThinkingLevel::Off);
+    session.set_tools({});
+    ASSERT_TRUE(session.resume_by_id(first));
+    session.prompt("resumed");
+
+    const auto requests = server.requests();
+    ASSERT_EQ(requests.size(), 6u);
+    // 每轮有父请求、子请求、父请求三个步骤。
+    for (const auto& request : requests)
+    {
+        const auto body = Json::parse(request.body);
+        EXPECT_EQ(body.at("model"), "deepseek-v4-pro");
+        EXPECT_EQ(body.value("reasoning_effort", ""), "high");
+    }
+}
+
 TEST(AgentSessionModelsTest, InjectsSkillsIntoSystemPrompt)
 {
     // ~/.pi-cpp/skills 下的 SKILL.md 必须进入 system prompt，模型才"看得到"技能

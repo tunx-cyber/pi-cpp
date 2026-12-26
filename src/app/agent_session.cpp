@@ -296,8 +296,7 @@ void AgentSession::set_tools(std::vector<AgentTool> tools)
 {
     // 附加子 agent 工具（子 agent 有独立的 transport，深度/轮次防护）
     SubagentToolOptions sub_options;
-    sub_options.model = harness_.model();
-    sub_options.thinkingLevel = harness_.thinking_level();
+    sub_options.getParentSettings = [this] { return harness_.model_settings(); };
     sub_options.systemPrompt =
         "You are a focused sub-agent. Complete the assigned subtask and report the result "
         "concisely.";

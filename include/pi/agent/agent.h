@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pi/agent/agent_loop.h"
@@ -49,6 +50,7 @@ class Agent
     std::string system_prompt() const;
     ModelInfo model() const;
     ThinkingLevel thinking_level() const;
+    std::pair<ModelInfo, ThinkingLevel> model_settings() const;
 
     void set_tools(std::vector<AgentTool> tools);
     void set_messages(std::vector<AgentMessage> messages);

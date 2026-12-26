@@ -33,6 +33,25 @@ TEST(SubagentToolTest, RunsSubagentAndWrapsResult)
     EXPECT_NE(text.find("</subagent>"), std::string::npos);
 }
 
+TEST(SubagentToolTest, ExplicitModelAndThinkingDoNotRequireParentSettings)
+{
+    auto transport = std::make_shared<pi_test::ScriptedTransport>();
+    transport->add_turn(pi_test::text_turn("ok"));
+    SubagentToolOptions options;
+    options.transport = transport;
+    options.model = pi_test::scripted_model();
+    options.thinkingLevel = ThinkingLevel::Off;
+    options.getParentSettings = []()
+    {
+        ADD_FAILURE() << "Explicit settings must take precedence";
+        return std::make_pair(ModelInfo{}, ThinkingLevel::High);
+    };
+    const auto tool = make_subagent_tool(options);
+    const auto result = tool.execute("fixed", Json{{"prompt", "hello"}}, {});
+    ASSERT_FALSE(result.content.empty());
+    EXPECT_NE(result.content.front().text.find("ok"), std::string::npos);
+}
+
 TEST(SubagentToolTest, NestedSubagentToolAvailable)
 {
     auto transport = std::make_shared<pi_test::ScriptedTransport>();

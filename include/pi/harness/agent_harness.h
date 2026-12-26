@@ -59,6 +59,7 @@ class AgentHarness
     std::vector<AgentMessage> messages() const;
     ModelInfo model() const;
     ThinkingLevel thinking_level() const;
+    std::pair<ModelInfo, ThinkingLevel> model_settings() const { return agent_.model_settings(); }
     std::string system_prompt() const;
     Session& session() { return session_; }
     const Session& session() const { return session_; }

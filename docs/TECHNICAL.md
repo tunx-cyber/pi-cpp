@@ -167,6 +167,8 @@ inner loop: 每轮结束 drain steering，非空则继续；否则 agent_end
 
 ### 3.5 子 agent（subagent_tool.cpp）
 
+REPL 每次调用子 agent 时在同一把锁下读取当前模型和思考等级。切换模型或恢复会话后无需重新加载工具。调用方可在 `SubagentToolOptions` 中显式指定其中一项或两项。
+
 - 工具 `execute` 在**父工具线程上内联**运行子 Agent（不跳线程）；
 - 子 agent 工具列表 = 共享工具 + 递归 `subagent` 工具（depth+1）；
 - abort 链：父 signal → 专用 watcher 线程（`run_finished` 标志防无限轮询）→ `sub_agent.abort()`；prompt 前已 abort 直接失败；

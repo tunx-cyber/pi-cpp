@@ -36,8 +36,14 @@ ToolResult run_subagent(const SubagentToolOptions& options, const std::string& p
 
     AgentOptions agent_options;
     agent_options.systemPrompt = options.systemPrompt;
-    agent_options.model = options.model;
-    agent_options.thinkingLevel = options.thinkingLevel.value_or(ThinkingLevel::Off);
+    if (options.getParentSettings && (options.model.id.empty() || !options.thinkingLevel))
+    {
+        auto [model, level] = options.getParentSettings();
+        agent_options.model = std::move(model);
+        agent_options.thinkingLevel = level;
+    }
+    if (!options.model.id.empty()) agent_options.model = options.model;
+    if (options.thinkingLevel) agent_options.thinkingLevel = *options.thinkingLevel;
     agent_options.transport = options.transport;
     agent_options.getApiKey = options.getApiKey;
 

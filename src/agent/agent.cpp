@@ -60,6 +60,12 @@ ThinkingLevel Agent::thinking_level() const
     return thinking_level_;
 }
 
+std::pair<ModelInfo, ThinkingLevel> Agent::model_settings() const
+{
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return {model_, thinking_level_};
+}
+
 void Agent::set_tools(std::vector<AgentTool> tools)
 {
     std::lock_guard<std::mutex> lock(state_mutex_);

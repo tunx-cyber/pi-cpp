@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pi/agent/types.h"
@@ -25,6 +26,8 @@ struct SubagentToolOptions
     std::function<std::optional<std::string>(const std::string& provider)> getApiKey;
     int maxTurns = 20;
     int maxNestingDepth = 2;
+    // 工具执行时读取父会话快照。显式指定的 model 和 thinkingLevel 分别优先。
+    std::function<std::pair<ModelInfo, ThinkingLevel>()> getParentSettings;
 };
 
 /**
