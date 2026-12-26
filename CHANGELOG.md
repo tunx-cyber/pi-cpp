@@ -2,6 +2,32 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式（无版本号，按日期记录）。
 
+## 2026-12-26（六）拆分应用、工具与会话模块
+
+### 修复
+
+- `web_search` 优先使用 `DEEPSEEK_SEARCH_API_KEY`。只有搜索和对话端点的协议、主机和有效端口相同时，搜索才可沿用对话密钥。跨来源搜索需要单独配置搜索密钥。
+- 子 Agent 在执行时读取父会话的模型和思考等级，切换与恢复会话后立即生效。显式指定的选项仍然优先。
+- 串行和并行工具使用相同的异常处理逻辑，单个工具的执行异常会返回错误消息。
+
+### 变更
+
+- 增加 `pi_net`、`pi_tools` 和 `pi_app` 静态库，终端程序和测试共享应用实现。拆分 OpenAI 请求映射、工具执行、会话编解码、摘要生成和终端渲染。既有 JSONL version-3 会话可继续使用。
+- C++ 调用方可按下表替换旧头文件。默认工具由 `AgentSession::load_coding_tools()` 加载，直接构造工具时使用 `make_coding_tools(cwd, settings.webSearch)`。
+
+| 旧头文件 | 按使用的类型或函数选用 |
+|---|---|
+| `pi/app/commands.h` | `pi/tools/coding_tools.h`、`pi/tools/web_tools.h`、`pi/tools/web_search_config.h` |
+| `pi/harness/types.h` | `pi/util/result.h`，或 `pi/harness/` 下的 `env.h`、`session_types.h`、`compaction.h`、`skills.h`、`prompt_templates.h` |
+| `pi/harness/session.h` 的 JSON 转换函数 | `pi/harness/session_codec.h` |
+
+- 移除 `ExecutionEnv`、`AgentSession::api_key()`、`JsonlSessionRepo::remove_session()`、`SessionErrorCode::InvalidForkTarget` 和文件系统接口中的 `cwd`、`read_text_lines`、`canonical_path`、`remove`。终端的取消和切换模型操作转为内部方法，移除 `Repl::quit()`。交互命令 `/quit` 保持可用。
+
+### 测试
+
+- 增加搜索鉴权、子 Agent 配置、工作区路径、工具事件与 JSONL 格式回归测试。应用测试使用独立的 HOME 和工作目录。
+- 检测到 Python ≥ 3.8 时，POSIX 平台通过 CTest 运行 `pi_repl_test`，使用本地模拟服务验证真实终端交互和退出恢复。
+
 ## 2026-12-26（六）统一 HTTP 和 TLS 网络层
 
 ### 变更

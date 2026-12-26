@@ -15,15 +15,30 @@ pi-cpp/
 ├── include/pi/
 │   ├── net/      POSIX socket、OpenSSL、HTTP/1.1 和回调接口
 │   ├── ai/       类型、事件、模型表、/models 列表、SSE 解析、TransportAdapter 接口、openai 轻量客户端传输
-│   ├── agent/    Agent 状态机、agent 循环、双队列、schema 校验、子 agent 工具
+│   ├── agent/    Agent 状态机、对话循环、工具批次执行、schema 校验和子 Agent
 │   ├── harness/  会话(JSONL)、压缩、skills、模板、env(POSIX)、AgentHarness
-│   └── app/      settings、图片、slash 命令、REPL、AgentSession
+│   ├── tools/    工具注册、工作区、文件操作、Shell 和联网工具
+│   ├── app/      settings、图片、slash 命令、REPL、AgentSession
+│   └── util/     Result、UniqueFd、ScopeExit
 ├── src/          按层组织的实现（只放 .cpp，头文件一律进 include/）
 ├── apps/repl/main.cpp  薄入口（交互 REPL / 管道一次性对话）
 └── tests/        googletest 单测 + test_utils（本地 HTTP 服务器、脚本化 transport）
 ```
 
-核心设计约束：
+### 构建目标
+
+| 目标 | 源码 | 直接依赖 |
+|---|---|---|
+| `pi_net` | `src/net/` | Threads、OpenSSL，可选 zlib |
+| `pi_core` | `src/ai/`、`src/agent/`、`src/harness/` | `pi_net`、Threads、nlohmann/json |
+| `pi_tools` | `src/tools/` | `pi_core` |
+| `pi_app` | `src/app/` | `pi_core`、`pi_tools`，私有头文件依赖 stb |
+| `picpp` | `apps/repl/main.cpp` | `pi_app` |
+| `pi_tests` | `tests/` 下的 C++ 用例 | `pi_app`、`gtest_main` |
+
+每个实现文件只在所属目标编译一次。`pi_build_options` 为各目标统一设置警告与 Sanitizer 选项。`pi_net` 不依赖 JSON 库，`pi_core` 通过 `AgentTool` 执行回调，无需依赖具体工具。
+
+### 核心设计约束
 
 1. **`TransportAdapter` 向 agent 提供模型事件**。默认适配器通过轻量 OpenAI 客户端处理请求和 SSE，底层 HTTP 交给 `pi::net`。
 2. **事件是普通 struct + `std::function` sink**。`stream_chat` 同步阻塞地驱动事件流，上层通过 sink 消费。
@@ -84,16 +99,16 @@ class TransportAdapter {
 };
 ```
 
-### 2.5 OpenAI Chat Completions 传输（openai_transport.cpp）
+### 2.5 OpenAI Chat Completions 传输（openai_request.cpp / openai_transport.cpp）
 
-`build_chat_request` 组装一次请求所需的消息、工具和参数。
+`openai_request.cpp` 中的 `build_openai_chat_request` 组装一次请求所需的消息、工具和参数。
 
 1. `transform_messages` 为非视觉模型合并相邻图片占位符，跳过错误或中止的助手消息，并为缺少结果的工具调用补上 `No result provided`。跨模型回放时丢弃工具调用的 `thoughtSignature`，将可见的思考内容转成文本。
 2. `convert_messages` 输出 OpenAI 消息。`convert_assistant` 拼接文本和思考内容，按原签名回放推理字段，并序列化工具参数。`append_tool_results` 为每个结果生成独立的 tool 消息，把同组图片放在紧随其后的一条 user 消息中。
 3. 对支持推理的 DeepSeek 模型，适配器添加顶层 `thinking` 字段并补齐助手消息的 `reasoning_content`。`thinkingLevelMap` 决定 `reasoning_effort` 的取值。
 4. `openai_mini.cpp` 中的 `build_chat_request_body` 将额外字段合并进 JSON，单文本块且无工具调用时发送字符串，纯工具调用的助手消息发送 `content: null`。客户端统一添加鉴权头，重试时复用同一请求体。
 
-`handle_sse_event` 将每个 SSE 帧转换为零个或多个流式事件。
+`openai_transport.cpp` 中的 `handle_sse_event` 将每个 SSE 帧转换为零个或多个流式事件。
 
 - `responseId ||= chunk.id`、`responseModel ||= chunk.model`（与请求模型不同时）；
 - `chunk.usage` → `parse_chunk_usage`：`input = max(0, prompt - cacheRead - cacheWrite)`、`totalTokens = 四项和`；兼容 `choice.usage` 兜底；
@@ -145,19 +160,14 @@ inner loop: 每轮结束 drain steering，非空则继续；否则 agent_end
 
 `stream_assistant_response` 状态机：Start 事件把 partial message 推入 context（`addedPartial=true`），中间事件替换 `context.messages.back()`，Done/Error 用最终消息收尾；未收到终止事件时防御性补发 message_end。
 
-### 3.3 工具批次
+### 3.3 工具批次（tool_executor.cpp）
 
-**preflight（串行）**：按名查工具 → 内置 JSON Schema 校验（`json_schema.cpp`，仅 type/properties/required/items/enum）→ abort 检查。任一失败返回 immediate error toolResult（工具未执行）。
+`agent_loop.cpp` 从模型消息提取调用列表，交给 `execute_tool_calls`。执行器只接收工具列表、调用列表、事件回调和取消信号。
 
-**execute（并行，默认）**：
-
-- 每批创建最多 8 个 `std::thread`，通过原子任务索引领取工作；线程创建或执行异常时由作用域守卫回收已经启动的线程；
-- 工具线程仅执行 execute；全部工作线程结束后，run 线程按完成序发出 `tool_execution_end`（满足"只有 run 线程推送事件"的并发约束）；
-- `tool_execution_end` 按完成序，toolResult 消息按 assistant 源序（镜像 Promise.all 语义）。
-
-**sequential 模式**：批次中任一工具 `executionMode == Sequential` → 整批串行，每步后检查 abort（subagent 使用）。
-
-**terminate 语义**：批次所有 finalized result 的 `terminate == true` → 内层循环停止（不再发起 LLM 调用）；只要有一个为 false 则继续。
+- `prepare_tool_call` 在对话线程发出开始事件，按名称查找工具并校验 JSON Schema。`execute_prepared` 检查取消信号，再调用工具。参数错误、未知工具和执行异常会转换成带 `isError` 的工具结果。
+- 默认并行模式最多创建 8 个工作线程，通过原子索引分配任务。对话线程等待所有工作线程结束，按完成顺序派发 `ToolExecutionEnd`，按调用顺序生成结果消息。
+- 批次中有一个工具声明 `Sequential` 时，整批按顺序执行。每个调用完成后立即派发结果消息并检查取消信号。子 Agent 使用此模式。
+- 仅当非空批次中每个结果都设置 `terminate` 时，执行器才要求循环停止。
 
 ### 3.4 Agent 状态机（agent.cpp）
 
@@ -177,7 +187,9 @@ REPL 每次调用子 agent 时在同一把锁下读取当前模型和思考等�
 
 ## 4. harness 层
 
-### 4.1 会话存储（session.h / jsonl_repo.h）
+### 4.1 会话存储与编解码
+
+`session_types.h` 描述会话条目、元数据、上下文和错误。`session_codec.cpp` 负责消息和条目的 JSON 转换，条目字段错误会标明文件和行号。`session.cpp` 负责文件头、追加、尾行修复和上下文重放。`jsonl_repo.cpp` 负责会话的创建、查找和列表。
 
 JSONL 格式（pi 兼容 version-3）：
 
@@ -200,7 +212,9 @@ JSONL 格式（pi 兼容 version-3）：
 - 会话是**线性历史**：条目类型只有 message / thinking_level_change / model_change / active_tools_change / compaction；不再支持 pi 的 branch/fork/label/custom_session_info 条目（`parentId` 仍写入，便于校验链式完整）。
 - `Session::build_context` 重放：thinking_level/model（model_change 与 assistant 消息都能更新 model）/active_tools 扫描；compaction 条目存在时用摘要消息替换压缩前历史（`firstKeptEntryId` 起保留）。
 
-### 4.2 压缩（compaction.cpp）
+### 4.2 压缩
+
+`compaction.cpp` 估算 token、选择保留边界并收集文件操作。`compaction_summary.cpp` 格式化对话、调用模型并组装摘要与文件列表。
 
 - `estimate_tokens`：chars/4（text/thinking/toolCall 参数 JSON），图片块固定 4800；`estimate_context_tokens` 用**最近一条成功 assistant 的 usage** 作基准 + 其后消息估算（镜像 estimateContextTokens）；
 - 只保留**手动** `/compact`：不再有自动压缩判定与 `compaction.enabled` 配置（旧文件中的 `enabled` 键被忽略）；`reserveTokens`（默认 16384）与 `keepRecentTokens`（默认 20000）只影响切点；
@@ -217,7 +231,7 @@ JSONL 格式（pi 兼容 version-3）：
 
 ### 4.4 env（POSIX）
 
-- `PosixFileSystem`：所有操作返回 `Result<T, FileError>` 不抛异常；`resolve` 相对 cwd；`absolute_path` 语法归一化（不解析符号链接）；错误码区分 not_found/permission/not_directory 等。
+- `PosixFileSystem` 使用 `Result<T, FileError>` 返回结果。`resolve` 相对工作目录解析路径，`absolute_path` 进行语法归一化，`for_each_line` 支持提前停止逐行读取。
 - `PosixShell::exec`：fork/exec `/bin/sh -c`，stdout/stderr 管道**非阻塞 + poll(100ms)**，abort → SIGKILL，timeout 秒级；流式回调 `onStdout/onStderr`；`options.env` 覆盖在 fork 前构造 envp（fork 后至 exec 之间只允许 async-signal-safe 调用，不能在子进程 setenv/malloc），经 `execle` 传入。
 
 ### 4.5 AgentHarness
@@ -231,13 +245,15 @@ JSONL 格式（pi 兼容 version-3）：
 
 ### 5.1 settings（只读环境变量）
 
-`Settings` 只有 8 个字段，全部来自环境变量；**没有配置文件**（`~/.pi-cpp/settings.json` 已废弃，代码不再读写它，旧文件会被忽略）。
+`Settings::load` 按变量读取进程环境、项目和用户的 `.env`。旧版 `~/.pi-cpp/settings.json` 会被忽略。
 
 | 变量 | 字段 | 说明 |
 |---|---|---|
 | `PI_API_KEY` | `apiKey` | 最高优先级 |
 | `OPENAI_API_KEY` | `apiKey` | 回退 |
 | `PI_BASE_URL` | `baseUrl` | 默认 `https://api.deepseek.com`；规范化见下 |
+| `DEEPSEEK_SEARCH_BASE_URL` | `webSearch.baseUrl` | 默认 `https://api.deepseek.com/anthropic/v1`，请求时追加 `/messages` |
+| `DEEPSEEK_SEARCH_API_KEY` | `webSearch.apiKey` | 仅在同源时允许回退到对话密钥 |
 | `PI_MODEL` | `model` | 空表示由端点决定 |
 | `PI_THINKING` | `thinking` | off/minimal/low/medium/high/xhigh |
 | `PI_SESSIONS_ROOT` | `sessionsRoot` | 默认 `~/.pi-cpp/agent/sessions` |
@@ -254,13 +270,21 @@ JSONL 格式（pi 兼容 version-3）：
 
 金额与单价配置已移除：单价随时变动且无法由客户端确定，用量只统计四项 token（`/cost` 查看）。
 
-`Settings::load` 读取 `DEEPSEEK_SEARCH_BASE_URL` 和 `DEEPSEEK_SEARCH_API_KEY`，按 HTTP 同源规则决定是否允许回退到对话密钥。启动与 `/tools` 都通过 `AgentSession::load_coding_tools` 传入解析好的配置。web_search 的实现是“嵌套一次 Messages 请求”：声明 `deepseek_web_search` 服务端工具并显式 `thinking: {"type": "disabled"}`（开启思考会变成深度思考搜索，一次工具调用要跑十几步 open_page/find_in_page），客户端只解析 `web_search_tool_result` 块里的 `title/url/snippet/page_age`。模型没有联网（只有 text 块）时把正文当结果返回，`web_search_tool_result_error` 的 `error_code` 作为错误上报。
+#### 工具配置与注册
+
+启动与 `/tools` 共用 `AgentSession::load_coding_tools`，传入启动时解析的 `WebSearchConfig`。`coding_tools.cpp` 固定九个内置工具的注册顺序。`AgentSession::set_tools` 再附加 `subagent`，通过 `getParentSettings` 读取运行时配置。
+
+- `file_tools.cpp` 和 `bash_tool.cpp` 使用 `ToolWorkspace` 解析目标路径和工作目录。普通相对路径以最近的项目根目录为起点，显式以 `..` 开头的路径以启动目录为起点。`bash` 的工作目录检查不限制命令本身的文件访问。
+- `web_tools.cpp` 实现 `web_fetch`、`web_search` 及搜索结果转换。搜索优先使用独立密钥。协议、主机和有效端口都一致时，搜索可以沿用对话密钥。跨来源且缺少搜索密钥时，工具在发起连接前返回配置提示。
+- `web_search` 向 Messages 接口声明 `deepseek_web_search` 并关闭思考。客户端提取 `web_search_tool_result` 中的来源，只有正文时退回正文，服务端工具报错时保留错误码。
 
 ### 5.2 图片（images.cpp）
 
 stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等比缩放 → stbi_write_png 编码 → base64。5MB 上限。deepseek 模型不支持图片，transport 层自动降级为占位文本（见 2.5）。
 
-### 5.3 REPL（repl.cpp）
+### 5.3 REPL
+
+`repl.cpp` 管理终端生命周期、输入和主循环。`repl_events.cpp` 将 Agent 事件转换为界面事件，在锁内交换队列，释放锁后处理。`repl_render.cpp` 绘制提示符、状态栏、对话和工具输出。`repl_commands.cpp` 处理命令与选择器。
 
 - termios raw mode（进入前保存完整终端设置，退出时原样恢复，不重建近似值；退出用 TCSANOW——macOS 上 TCSAFLUSH/TCSADRAIN 会等待 pty 输出队列排空，主端无读者时永久阻塞在 ioctl），`poll(stdin, event_pipe)` 双路循环；worker 线程跑 `AgentSession::prompt`，事件经 mutex 队列 + pipe 单字节通知送达 UI 线程渲染（UI 线程独占终端写入）。
 - **键盘协议**：进入 raw mode 时发送 `CSI > 1 u` 启用 CSI-u/kitty 键盘协议（iTerm2/kitty/WezTerm 支持；不支持的终端忽略并继续发传统字节流），退出时 `CSI < u` 弹栈。按键统一经 `decode_key_event` 解码为 KeyEvent：兼容传统字节（CR/LF、BS、ESC [ 序列）与 CSI-u（`<codepoint>[;<modifiers>]u`）；Ctrl+C 等修饰键在两种编码下都映射一致。Shift+Enter（`13;1u`/`13;2u`）、Ctrl+J（`106;4u`）、Option+Enter（`ESC CR`）三种编码都映射为换行。
@@ -287,8 +311,8 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 | 工具线程 T1..Tn（每批次，上限 8） | `AgentTool::execute` | 工具工作、子 agent |
 | 子 agent | 父工具线程内联（不跳线程） | 自身 HTTP |
 
-- **事件通道**：mutex+condvar deque + pipe 通知字节；只有 R1 推送事件（工具事件由循环收集后从 R1 发出）。
-- **abort 传播链**：`Agent::abort()` → 共享 `atomic<bool>` → transport write_callback（中止连接）+ 工具 execute（轮询检查；bash 每 100ms poll 检查并 SIGKILL 进程组，read/grep/find 在遍历循环中检查并返回部分结果）+ 子 agent（watcher 桥接）。
+- 对话线程通过互斥锁保护的双端队列传递事件，用管道唤醒 UI 线程。工具工作线程只写各自的执行结果。
+- `Agent::abort()` 设置共享取消信号。HTTP 客户端和工具在执行时检查该信号。Shell 终止命令进程组，文件遍历返回已收集的结果。子 Agent 用监视线程转发取消请求。
 - **死锁规避**：每个批次拥有独立工作线程（嵌套批次不等待父批次的线程名额）；嵌套深度/轮次上限；子 agent 状态隔离（仅共享 abort atomic）。
 - **锁与共享状态清单**：`JsonlSessionStorage::mutex_`（会话条目/索引）、`uuidv7` 内部互斥（条目 id 生成）、`AgentSession::usage_mutex_`（token 用量累计）、`Agent::state_mutex_`（状态快照）、`PendingMessageQueue` 自带互斥。规则：跨线程共享状态要么加锁，要么只在 run 线程写。
 - **tsan 验证**：CI 使用 `PI_SANITIZER=thread` 检查并发访问；包括多线程会话追加、工具批次和子 agent 用例。
@@ -310,17 +334,17 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 |---|---|
 | `packages/ai/src/types.ts` | `include/pi/ai/types.h` |
 | `packages/ai/src/models.ts` + models.generated.ts | `model_registry.h/cpp`（deepseek 子集） |
-| `packages/ai/src/providers/openai-completions.ts` | `src/ai/openai_transport.cpp` |
-| `packages/ai/src/providers/transform-messages.ts` | `transform_messages`（同文件） |
+| `packages/ai/src/providers/openai-completions.ts` | `src/ai/openai_request.cpp`、`src/ai/openai_transport.cpp` |
+| `packages/ai/src/providers/transform-messages.ts` | `src/ai/openai_request.cpp` 的 `transform_messages` |
 | `packages/ai/src/utils/json-parse.ts` | `src/ai/json_util.cpp` |
 | `packages/ai/src/utils/event-stream.ts` | sink 回调（无异步流对象） |
 | `packages/agent/src/agent.ts` | `include/pi/agent/agent.h` + `src/agent/agent.cpp` |
-| `packages/agent/src/agent-loop.ts` | `src/agent/agent_loop.cpp` |
-| `packages/agent/src/harness/session/jsonl-storage.ts` | `src/harness/session.cpp`（JsonlSessionStorage） |
-| `packages/agent/src/harness/session/session.ts` | `Session`（同文件） |
+| `packages/agent/src/agent-loop.ts` | `src/agent/agent_loop.cpp`、`src/agent/tool_executor.cpp` |
+| `packages/agent/src/harness/session/jsonl-storage.ts` | `src/harness/session.cpp`、`src/harness/session_codec.cpp` |
+| `packages/agent/src/harness/session/session.ts` | `src/harness/session.cpp` 的 `Session` |
 | `packages/agent/src/harness/session/jsonl-repo.ts` | `src/harness/jsonl_repo.cpp` |
-| `packages/agent/src/harness/compaction/compaction.ts` | `src/harness/compaction.cpp` |
-| `packages/agent/src/harness/compaction/utils.ts` | 同文件（file ops/serializeConversation） |
+| `packages/agent/src/harness/compaction/compaction.ts` | `src/harness/compaction.cpp`、`src/harness/compaction_summary.cpp` |
+| `packages/agent/src/harness/compaction/utils.ts` | `extract_file_ops_from_message`、`serialize_conversation` |
 | `packages/agent/src/harness/skills.ts` | `src/harness/skills.cpp` |
 | `packages/agent/src/harness/prompt-templates.ts` | `src/harness/prompt_templates.cpp` |
 | `packages/agent/src/harness/system-prompt.ts` | `src/harness/system_prompt.cpp` |
@@ -338,12 +362,15 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 | sse_parser_test | 分帧/CRLF/多行/增量/注释 | — |
 | transport_test | **fake_http_server**（POSIX socket，脚本化 SSE 帧 + 逐帧延迟）+ 请求体断言 | openai-completions wire 格式 |
 | agent_loop_test | **ScriptedTransport**（按序回放脚本回合） | agent-loop.test.ts 场景（事件序列、并行/串行、terminate、steer、abort） |
-| session_test | 真实临时目录 round-trip | jsonl-storage/session 行为 |
+| tool_executor_test | 串并行模式下检查事件线程、消息顺序与异常处理 | 工具批次 |
+| coding_tools_test / web_tools_test | 隔离工作区和本地 HTTP 服务 | 文件、Shell 和联网工具 |
+| repl_test.py | 通过伪终端向真实程序发送按键，回环服务驱动读取文件与后续回答 | REPL 输入、事件、渲染、退出 |
+| session_test / session_codec_test | 临时目录与 JSONL 记录往返 | jsonl-storage/session 行为 |
 | compaction_test | 纯函数（估算/切点/文件操作） | compaction.test.ts 核心 |
 | skills_test / templates_test | 临时目录加载 + 占位符替换 | skills/prompt-templates 行为 |
 | subagent_tool_test | 脚本化 transport + 真实线程 | 嵌套/轮次/深度/abort 链 |
 
-测试设施：`tests/test_utils/fake_http_server.h`（原始 HTTP 报文、脚本化 SSE、动态处理器与请求记录）、`tests/test_utils/scripted_transport.h`。
+测试设施位于 `tests/test_utils/`。`fake_http_server.h` 提供回环 HTTP 服务，`scripted_transport.h` 回放模型事件，`isolated_home.h` 为应用测试隔离 HOME 和当前目录。
 
 ## 10. 已知裁剪与差异
 
@@ -351,7 +378,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 1. **单 provider**：仅 OpenAI-completions wire（deepseek 端点），无 OAuth/浏览器代理/多 provider/图片生成。
 2. **内置 OpenAI 客户端**（`src/ai/openai_mini.cpp`）使用 `net::HttpClient` 和 `SseParser`，通过请求与消息的 `extra` 字段传递 DeepSeek 的推理参数。
 3. **AgentHarness 裁剪**：无完整事件 hook 系统（before_agent_start/before_provider_request 等），保留消息持久化 + 手动压缩 + 模型/thinking 恢复。
-4. **REPL 简化**：无补全/历史；流式期间不缓冲普通字符（只接受 Enter=steer / Esc / Ctrl+C）。
+4. REPL 支持命令菜单、Tab 补全和进程内输入历史。流式输出期间只处理控制按键。
 5. **compaction 简化**：只有手动压缩；split-turn 的 turn-prefix 摘要复用主摘要生成函数；无 branch summarization。
 6. **skills 忽略文件**：不实现 .gitignore 匹配（目录遍历固定排除 .git/build/node_modules）。
 7. **bash 工具**：POSIX `/bin/sh`，无伪终端/交互式命令支持；支持 `options.env` 环境覆盖。**无人工确认审批**（pi 的审批流未移植）：agent 自主执行任意 shell 命令（cwd 限定在 workspace 内，但命令内容不受限），仅建议个人终端使用。
@@ -361,7 +388,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
-./build/pi_tests                     # 实际用例数由测试输出给出
+ctest --test-dir build --output-on-failure
 ./build/picpp                        # 交互 REPL
 ./build/picpp "prompt"               # 管道一次性对话（自动读 .env）
 
@@ -369,7 +396,7 @@ cmake --build build
 # stb 已 vendor 在 third_party/stb/，无需拉取）
 cmake -S . -B build-tsan -G Ninja -DPI_SANITIZER=thread \
   -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=build/_deps/googletest-src
-cmake --build build-tsan && ./build-tsan/pi_tests
+cmake --build build-tsan && ctest --test-dir build-tsan --output-on-failure
 ```
 
 格式检查：`python3 scripts/check_format.py`，修复：追加 `--fix`。CI 对 PR/push 修改的项目 C++ 文件执行检查，使用 clang-format 18；脚本会校验 `--version` 主版本，不一致（如 Homebrew 的 19+）直接报错退出，避免聚合初始化、行尾注释对齐等规则差异造成本地与 CI 结果相反（`--allow-any-version` 可绕过）。
@@ -380,19 +407,19 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 
 代码风格：`.clang-format`（Google 基础 + Allman 大括号 + 4 空格缩进 + 100 列 + include regroup），`clang-format -i $(find include src apps tests -name '*.cpp' -o -name '*.hpp' -o -name '*.h')`。
 
-**CI**：`.github/workflows/ci.yml` 在 push/PR 时跑 macOS 14 与 Ubuntu 24.04 双平台矩阵（警告视为错误的构建、单测、TSan、ASan/UBSan）及修改文件的 clang-format 18 检查。Linux 平台以此为准；本地改动若涉及 env/repl/commands 等平台相关代码，请确认 CI 两个平台都绿再合并。
+**CI**：`.github/workflows/ci.yml` 在 push/PR 时跑 macOS 14 与 Ubuntu 24.04 双平台矩阵（警告视为错误的构建、单测、TSan、ASan/UBSan）及修改文件的 clang-format 18 检查。Linux 平台以此为准；本地改动若涉及 env/repl/tools 等平台相关代码，请确认 CI 两个平台都绿再合并。
 
 ## 12. 维护指南（人工维护必读）
 
 ### 12.1 必须保持的不变量
 
-1. **事件只从 run 线程派发**：并行工具线程的流式 update 先收集（completion_mutex），由 run 线程在完成序阶段统一发出（agent_loop.cpp `execute_tool_calls_parallel`）。新增任何异步事件源都必须沿用这一约束，否则 UI 终端渲染会交错。
+1. `tool_executor.cpp` 的 `execute_tool_calls_parallel` 收集工作线程的完成顺序，由对话线程派发事件。终端写入交给 UI 线程。
 2. **会话存储线程安全**：`JsonlSessionStorage` 的所有公开方法都假设被 UI 线程与 run 线程并发调用。新增方法必须持有内部 mutex；「读末尾 + 追加」的复合操作必须走 `append_child`（单次加锁），拆成多个独立加锁调用会破坏父链。对象经 shared_ptr 共享、只允许移动（拷贝被禁用，见 session.h 注释）。
 3. **请求体只构造一次**：`build_chat_request_body` 是唯一的序列化点；HTTP 层按 const 引用发送，不得再 parse/改写请求体（否则又会退化成整包拷贝）。
 4. **`stream_chat`** 通过 `Error` 事件报告请求失败。除调用方的 sink 外，传输层应在内部处理异常。
 5. **用量统计**：`AgentSession` 的 token 累计值（`session_usage_`/`all_time_usage_`/`last_turn_usage_`）写入必须持 `usage_mutex_`，读取同样加锁。只累计四项 token，不涉及金额。
 6. **行为规范是 pi 的 vitest 套件**：agent_loop / compaction / session / transport 的语义对照 pi 对应测试，改动行为时同步更新本仓库对应测试与本文档。
-7. **工具执行不得抛异常**：工具在 agent 循环中无 try/catch 包裹，异常会冒泡到 `Agent::run` 的兜底 catch，直接终结整轮对话。参数解析（尤其 LLM 传入的 `get<type>()`）必须自行兜底为错误文本——web_fetch 的整体 try/catch 是范例。
+7. 工具抛出的异常由 `execute_prepared` 统一转换为错误结果。模型参数的预期错误应提供明确的诊断信息。
 8. **头文件只放 `include/pi/<层>/`**：`src/` 只放 `.cpp`，不给 `src` 设置头文件搜索根（`pi_tests` 已不再 `-I src`），避免同一模块出现两套 include 根。
 
 ### 12.2 新增 provider / 模型 / 工具 / 命令
@@ -400,18 +427,18 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 | 改动 | 位置 |
 |---|---|
 | 内置模型 | `src/ai/model_registry.cpp` 的 `models()`（只读表，没有运行时注册） |
-| 端点兼容 | `src/ai/openai_transport.cpp` 的 `is_deepseek`（只有 DeepSeek/通用两类，新增 provider 时再加分支并补测试） |
-| 编码工具 | `src/tools/coding_tools.cpp` 的 `make_coding_tools`（schema 由内置 JSON Schema 校验器自动校验；`executionMode=Sequential` 可强制串行）。web_fetch 和 web_search 复用网络层，详见 §12.1 第 7 条契约 |
+| 端点兼容 | `src/ai/openai_request.cpp` 的 `is_deepseek`（只有 DeepSeek/通用两类，新增 provider 时再加分支并补测试） |
+| 编码工具 | 在 `src/tools/` 实现工厂，在 `coding_tools.cpp` 的 `make_coding_tools` 中注册。`executionMode=Sequential` 可强制整批串行 |
 | slash 命令 | `src/app/repl_commands.cpp` 的 `handle_command`（按现有 if 链追加）；用户模板放 `~/.pi-cpp/templates/<name>.md` |
-| 会话 JSONL 格式 | `src/harness/session.cpp`（version-3 头部；格式变更必须兼容旧文件，`session_entry_from_json` 负责解析） |
+| 会话 JSONL 格式 | `src/harness/session.cpp` 管理 version-3 头部，`src/harness/session_codec.cpp` 的 `session_entry_from_json` 解析条目，格式变更需要兼容旧文件 |
 
 ### 12.3 提交前检查清单
 
 1. `cmake --build build && ctest --test-dir build --output-on-failure` 全绿（真实联网用例默认跳过，`PI_LIVE_NET_TESTS=1` 启用）。
-2. REPL 交互改动（输入解码/渲染/退出路径）必须过 pty 冒烟：菜单唤起与 ↑/↓ 选择、Tab 补全、`/model` 选择器（↑/↓/Enter/Esc）、Shift+Enter/Ctrl+J 多行、空闲 Ctrl+C 干净退出（见 `tests/` 之外的手动清单，pty 脚本驱动）。
-2. 涉及并发/线程改动：跑一遍 tsan（见 §11）。
-3. `clang-format -i` 改动的文件。
-4. 若行为语义有变：更新对应测试、README 与本文档（用例数、wire 表格、已知裁剪清单）。
+2. 检查 REPL 时，用 `ctest --test-dir build -R pi_repl_test --output-on-failure` 运行伪终端测试。需要 POSIX 和 Python ≥ 3.8。
+3. 涉及并发或线程改动时运行 TSan，见第 11 节。
+4. 用 `python3 scripts/check_format.py` 检查改动文件。
+5. 行为变更需同步测试、README 与本文档。
 
 ### 12.4 资源和失败边界
 
@@ -420,7 +447,7 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 - `Agent` 在所有退出路径恢复 idle 并通知等待者。同一事件继续通知其余监听器后再报告首个监听器异常；失败事件的监听器再次抛错时，异常传播给调用者。
 - `AgentHarness` 检查消息和配置的持久化结果。配置写入失败不会改变运行配置；消息写入失败会报告运行错误，不宣称已保存。手动压缩失败会通过 `/compact` 的返回值报告给用户。
 - REPL 命令错误显示在终端，运行作用域保证恢复终端设置；非交互入口捕获异常并以非零状态退出。
-- REPL 输入解码在 `terminal_input.cpp`，命令菜单与分发在 `repl_commands.cpp`，主循环和显示在 `repl.cpp`。
+- `terminal_input.cpp` 解码按键，`repl_commands.cpp` 负责命令，`repl_events.cpp` 和 `repl_render.cpp` 分别处理事件与显示。
 
 PTY 冒烟覆盖菜单（↑/↓ 选择 + Tab 补全）、`/model` 选择器、Shift+Enter、Ctrl+J、Ctrl+C 退出与终端设置恢复。
 macOS 构建与检查由 CI 执行，本地未运行。

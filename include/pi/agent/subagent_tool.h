@@ -32,7 +32,7 @@ struct SubagentToolOptions
 
 /**
  * 子 agent 工具：在父工具线程上内嵌独立 Agent，结果包成 <subagent> 文本块。
- * 子 agent 流式输出转发为 tool_execution_update；共享 abort；深度/轮次防护。
+ * 执行时读取父会话配置，转发取消信号并限制深度和轮次。
  */
 AgentTool make_subagent_tool(SubagentToolOptions options);
 

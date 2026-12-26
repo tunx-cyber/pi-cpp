@@ -75,7 +75,7 @@ echo "hello" | ./build/picpp
 
 启动时会向端点 `GET /models` 校验配置的模型：不在列表里（换了端点/key、或恢复的旧会话）就自动切到端点里第一个**对话**模型（跳过 `*-asr`、`*-tts-*`、embedding 等条目）并打印提示。交互模式启动行会显示 `模型：<id>（<端点>）`。
 
-`/model` 与 `/thinking` 的切换只影响**当前会话**（记录写进会话 JSONL，`--resume` 时恢复），不再持久化到任何配置文件；想改默认值就改上面的环境变量。
+`/model` 与 `/thinking` 的切换写入当前会话的 JSONL，`--resume` 会恢复这两项设置。子 Agent 在执行时读取当前选择。启动默认值由环境变量决定。
 
 请求链路：key 注入传输层后，发送时放入 HTTP 头 `Authorization: Bearer <key>`；context compaction 与子 agent 通过 `getApiKey` 回调按需获取；DeepSeek `web_search` 工具会同时发 `x-api-key` 与 `Authorization` 两个头（兼容官方端点与 Anthropic 兼容代理）。搜索优先使用 `DEEPSEEK_SEARCH_API_KEY`。搜索和对话端点协议、主机、端口全部相同时可沿用对话密钥。跨来源且未配置搜索密钥时，工具会在连接前返回错误。
 
@@ -103,38 +103,29 @@ REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /im
 
 ## 架构
 
-主调用链为 `app(REPL) → harness → agent → ai`。`ai` 和应用层的联网工具共用 `net`。完整技术细节（wire 协议、并发模型、会话格式、与 pi 的映射、测试策略）见 [docs/TECHNICAL.md](docs/TECHNICAL.md)。
+模型请求沿 `app → harness → agent → ai → net` 传递。`app` 组装工具，`agent` 通过 `AgentTool::execute` 执行工具。联网工具和模型请求共用 `net`。各模块的头文件位于 `include/pi/`，实现位于 `src/`，详见[技术文档](docs/TECHNICAL.md)。
 
-```
-include/pi/
-├── net/      socket.h 管理 TCP 和 TLS，http_client.h 提供 HTTP/1.1 请求与流式回调
-├── ai/       types.h 定义消息、工具、模型信息和流式事件
-│             model_registry.h 提供内置模型元数据、同族能力推断和 GET /models
-│             transport_adapter.h 声明传输接口、OpenAI 适配器及其工厂
-│             openai_mini.h 提供轻量 OpenAI 客户端
-│             sse_parser.h 解析 SSE 帧，json_util.h 容错解析 JSON
-├── agent/    Agent（prompt/steer/abort/reset/subscribe/waitForIdle）
-│             agent_loop（双队列注入时机、串/并行工具批次、钩子、terminate 语义）
-│             json_schema（内置轻量 JSON Schema 校验）、subagent_tool（嵌套/事件转发/abort 链/深度轮次防护）
-├── harness/  Session（JSONL version-3，线性历史）+ JsonlSessionRepo
-│             compaction（切点/估算/摘要）、skills（SKILL.md）、prompt_templates
-│             AgentHarness（消息持久化 + 模型/thinking 恢复）
-│             env（POSIX FileSystem + Shell，abort 感知）
-└── app/      settings（按 cwd 持久化）、images（stb ≤2000px resize + base64）
-              commands（slash + 编码工具）、repl（raw mode + 事件泵 + 状态栏 + 进程内存监控）
-```
+| 模块 | 主要职责 | CMake 目标 |
+|---|---|---|
+| `net/` | POSIX socket、OpenSSL TLS、HTTP/1.1、代理和流式回调 | `pi_net` |
+| `ai/` | 模型列表、OpenAI 请求映射、SSE 解析与事件转换 | `pi_core` |
+| `agent/` | 对话循环、工具参数校验、批次执行和子 Agent | `pi_core` |
+| `harness/` | JSONL 会话与编解码、压缩、技能、模板和 POSIX 环境 | `pi_core` |
+| `tools/` | 工作区路径、文件操作、Shell、网页抓取和搜索 | `pi_tools` |
+| `app/` | 配置、会话入口、图片、命令、终端输入与渲染 | `pi_app` |
+| `util/` | `Result`、文件描述符和作用域清理 | 仅头文件 |
 
-并发模型：阻塞 + 线程池。agent 循环单线程阻塞执行；每个工具批次创建最多 8 个工作线程并从队列领取任务；子 agent 在父工具线程内联（不跳线程）。前置/后置钩子和事件只在 run 线程执行，经 mutex+pipe 送到 UI 线程。
+`picpp` 和 `pi_tests` 链接同一份 `pi_app`。工具批次最多创建 8 个工作线程。执行器在对话线程派发事件，按模型调用顺序返回结果。REPL 通过队列和管道通知主线程刷新终端。
 
 ## 测试
 
 ```bash
-# 默认跳过公网请求。检测到 Python ≥ 3.8 和 openssl 命令时还会运行本地 TLS 集成测试。
+# 默认跳过公网请求。Python ≥ 3.8 可运行伪终端测试，另有 openssl 命令时还会运行本地 TLS 测试。
 ctest --test-dir build --output-on-failure
-PI_LIVE_NET_TESTS=1 ./build/pi_tests --gtest_filter=CodingToolsTest.WebFetchLiveInternet
+PI_LIVE_NET_TESTS=1 ./build/pi_tests --gtest_filter=WebToolsTest.WebFetchLiveInternet
 # ThreadSanitizer（可复用已下载的 googletest，见 docs/TECHNICAL.md §11）
 cmake -S . -B build-tsan -G Ninja -DPI_SANITIZER=thread
-cmake --build build-tsan && ./build-tsan/pi_tests
+cmake --build build-tsan && ctest --test-dir build-tsan --output-on-failure
 
 # AddressSanitizer + UndefinedBehaviorSanitizer
 cmake -S . -B build-asan -G Ninja -DPI_SANITIZER=address -DCMAKE_BUILD_TYPE=Debug
@@ -145,7 +136,7 @@ python3 -m pip install clang-format==18.1.8
 python3 scripts/check_format.py
 ```
 
-测试对照 pi 的 vitest 套件：`sse_parser_test`、`transport_test`（本地 HTTP 服务器回放 SSE 帧）、`agent_loop_test`（脚本化 transport）、`session_test`/`compaction_test`/`skills_test`/`templates_test`、`subagent_tool_test`。
+可用 `ctest --test-dir build -R pi_repl_test --output-on-failure` 单独验证交互。测试在临时目录中启动回环服务，覆盖键盘输入、模型切换、工具调用、流式输出和退出时的终端恢复。
 
 ## 里程碑状态
 
