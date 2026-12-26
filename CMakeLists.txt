@@ -79,6 +79,7 @@ add_library(pi_core STATIC
   src/ai/json_util.cpp
   src/ai/model_registry.cpp
   src/ai/openai_mini.cpp
+  src/ai/openai_request.cpp
   src/ai/openai_transport.cpp
   src/agent/agent_loop.cpp
   src/agent/tool_executor.cpp
