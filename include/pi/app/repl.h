@@ -15,6 +15,7 @@
 #include "pi/app/terminal_input.h"
 #include "pi/app/theme.h"
 #include "pi/harness/env.h"
+#include "pi/util/unique_fd.h"
 
 namespace pi
 {
@@ -179,7 +180,8 @@ class Repl
     // 事件通道：worker → UI
     std::mutex event_mutex_;
     std::deque<UiEvent> event_queue_;
-    int event_pipe_[2] = {-1, -1};
+    UniqueFd event_read_;
+    UniqueFd event_write_;
     std::thread worker_;
     std::function<void()> unsubscribe_;  // 事件订阅句柄（析构时退订，避免悬空回调）
     std::atomic<bool> run_finished_{true};  // worker 收尾标志（退出路径用于提示用户）

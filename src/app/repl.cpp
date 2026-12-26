@@ -6,10 +6,12 @@
 #include <unistd.h>
 
 #include <cctype>
+#include <cerrno>
 
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <vector>
 
 #include "pi/app/conversation_format.h"
@@ -82,9 +84,15 @@ Repl::Repl(AgentSession& session, std::string cwd, Theme theme, bool show_histor
       theme_(std::move(theme)),
       show_history_on_start_(show_history_on_start)
 {
-    pipe(event_pipe_);
-    fcntl(event_pipe_[0], F_SETFL, O_NONBLOCK);
-    fcntl(event_pipe_[1], F_SETFL, O_NONBLOCK);
+    int fds[2];
+    if (pipe(fds) != 0) throw std::system_error(errno, std::generic_category(), "REPL pipe");
+    event_read_.reset(fds[0]);
+    event_write_.reset(fds[1]);
+    for (const auto fd : fds)
+    {
+        if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
+            throw std::system_error(errno, std::generic_category(), "REPL pipe flags");
+    }
 
     // 单一订阅（构造时注册一次，避免每次 run 累积订阅导致事件重复处理）
     unsubscribe_ = session_.subscribe(
@@ -187,8 +195,6 @@ Repl::~Repl()
     if (unsubscribe_) unsubscribe_();
     PosixShell::kill_all_children();
     if (worker_.joinable()) worker_.join();
-    if (event_pipe_[0] >= 0) close(event_pipe_[0]);
-    if (event_pipe_[1] >= 0) close(event_pipe_[1]);
 }
 
 int Repl::run()
@@ -208,7 +214,7 @@ int Repl::run()
 
         struct pollfd fds[2];
         fds[0] = {STDIN_FILENO, POLLIN, 0};
-        fds[1] = {event_pipe_[0], POLLIN, 0};
+        fds[1] = {event_read_.get(), POLLIN, 0};
         // 定期唤醒以刷新空闲提示符中的本进程内存快照。
         const int ready = poll(fds, 2, 1000);
         if (ready < 0)
@@ -224,7 +230,7 @@ int Repl::run()
         if (fds[1].revents & POLLIN)
         {
             char buffer[64];
-            while (read(event_pipe_[0], buffer, sizeof(buffer)) > 0)
+            while (read(event_read_.get(), buffer, sizeof(buffer)) > 0)
             {
             }
             drain_events();
@@ -685,7 +691,7 @@ void Repl::enqueue(UiEvent event)
         event_queue_.push_back(std::move(event));
     }
     char byte = 1;
-    ssize_t ignored = write(event_pipe_[1], &byte, 1);
+    ssize_t ignored = write(event_write_.get(), &byte, 1);
     (void)ignored;
 }
 

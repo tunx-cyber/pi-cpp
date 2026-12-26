@@ -7,7 +7,7 @@
 namespace pi
 {
 
-/** Exclusive ownership of a POSIX file descriptor. */
+/** Exclusive ownership of a POSIX file descriptor (pipe, file or socket). */
 class UniqueFd
 {
    public:
