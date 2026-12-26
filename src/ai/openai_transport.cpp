@@ -8,6 +8,7 @@
 #include "pi/ai/json_util.h"
 #include "pi/ai/openai_mini.h"
 #include "pi/ai/transport_adapter.h"
+#include "pi/net/http_client.h"
 
 namespace pi
 {
@@ -356,12 +357,13 @@ class OpenAiCompletionsTransport::Impl
             const bool custom_endpoint = model.provider == "custom" && !model.baseUrl.empty();
             options.base_url = custom_endpoint ? model.baseUrl : baseUrl_;
             options.timeout = timeout_;
-            openai::OpenAIClient client(std::move(options), make_curl_http_client(abort));
+            openai::OpenAIClient client(std::move(options), net::make_http_client(abort));
 
             openai::RequestOptions request_options;
             request_options.max_retries = static_cast<size_t>(opts.maxRetries);
             request_options.timeout = opts.timeoutMs;
             request_options.headers = opts.headers;
+            request_options.on_response = opts.onResponse;
 
             StreamContext ctx{output, sink, model, *abort};
             client.chat().completions().stream(

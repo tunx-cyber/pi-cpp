@@ -70,7 +70,6 @@ set(PI_CORE_SOURCES
   src/ai/model_registry.cpp
   src/ai/openai_mini.cpp
   src/ai/openai_transport.cpp
-  src/ai/curl_http_client.cpp
   src/agent/agent_loop.cpp
   src/agent/agent.cpp
   src/agent/json_schema.cpp
@@ -124,7 +123,6 @@ if(BUILD_TESTING)
     tests/ai/model_registry_test.cpp
     tests/ai/transport_test.cpp
     tests/ai/openai_mini_test.cpp
-    tests/ai/curl_http_client_test.cpp
     tests/net/http_client_test.cpp
     tests/agent/pending_queue_test.cpp
     tests/agent/agent_loop_test.cpp

@@ -35,7 +35,7 @@ struct StreamRequestOptions
 };
 
 /**
- * TransportAdapter 是唯一知道 HTTP/SSE 协议的层。
+ * TransportAdapter 将模型服务的响应转换成统一的流式事件。
  * 用户自己的协议库在此对接；默认提供内置轻量 openai 客户端实现。
  *
  * 契约（镜像 pi 的 StreamFunction）：

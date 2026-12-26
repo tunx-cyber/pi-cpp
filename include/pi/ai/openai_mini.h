@@ -3,7 +3,6 @@
 #include <chrono>
 #include <cstddef>
 
-#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -14,6 +13,7 @@
 #include <vector>
 
 #include "pi/ai/sse_parser.h"
+#include "pi/net/http_client.h"
 
 namespace openai
 {
@@ -29,30 +29,9 @@ class OpenAIError : public std::runtime_error
     explicit OpenAIError(const std::string& message) : std::runtime_error(message) {}
 };
 
-struct HttpRequest
-{
-    std::string method;
-    std::string url;
-    std::map<std::string, std::string> headers;
-    std::string body;
-    std::chrono::milliseconds timeout{60000};
-    std::function<void(const char*, std::size_t)> on_chunk;
-    bool collect_body = true;
-};
-
-struct HttpResponse
-{
-    long status_code = 0;
-    std::map<std::string, std::string> headers;
-    std::string body;
-};
-
-class HttpClient
-{
-   public:
-    virtual ~HttpClient() = default;
-    virtual HttpResponse request(const HttpRequest& request) = 0;
-};
+using pi::net::HttpClient;
+using pi::net::HttpRequest;
+using pi::net::HttpResponse;
 
 struct ChatMessageContent
 {
@@ -124,6 +103,7 @@ struct RequestOptions
     std::optional<std::chrono::milliseconds> timeout;
     std::function<void(const char*, std::size_t)> on_chunk;
     bool collect_body = true;
+    pi::net::ResponseCallback on_response;
 };
 
 using ServerSentEvent = pi::SseEvent;
@@ -183,9 +163,3 @@ class OpenAIClient
 };
 
 }  // namespace openai
-
-namespace pi
-{
-/** 内置的 libcurl 实现，abort 由请求方与传输层共享。 */
-std::unique_ptr<openai::HttpClient> make_curl_http_client(std::shared_ptr<std::atomic<bool>> abort);
-}  // namespace pi

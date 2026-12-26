@@ -191,6 +191,8 @@ HttpResponse OpenAIClient::perform_request(const std::string& method, const std:
     http_request.method = method;
     http_request.url = build_url(options_.base_url, path);
     http_request.timeout = options.timeout.value_or(options_.timeout);
+    http_request.max_redirects = 5;
+    http_request.on_response = options.on_response;
     http_request.on_chunk = options.on_chunk;
     http_request.collect_body = options.collect_body;
 

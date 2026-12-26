@@ -109,8 +109,22 @@ TEST_F(TransportTest, StreamsTextAndParsesUsage)
     auto transport = make_transport();
     StreamRequestOptions opts;
     opts.systemPrompt = "You are helpful.";
+    bool headers_received = false;
+    opts.onResponse = [&](int status, const auto& headers)
+    {
+        EXPECT_EQ(status, 200);
+        EXPECT_EQ(headers.at("content-type"), "text/event-stream");
+        headers_received = true;
+    };
     transport->stream_chat(model_, {Message::user("hi")}, opts,
-                           [&](const StreamEvent& e) { collector.push(e); });
+                           [&](const StreamEvent& e)
+                           {
+                               if (e.type == StreamEvent::Type::TextDelta)
+                               {
+                                   EXPECT_TRUE(headers_received);
+                               }
+                               collector.push(e);
+                           });
 
     const auto events = collector.wait_for_end();
     ASSERT_FALSE(events.empty());
