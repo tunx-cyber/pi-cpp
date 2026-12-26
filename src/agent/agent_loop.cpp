@@ -33,14 +33,14 @@ constexpr int kMaxConcurrentTools = 8;
 
 struct PreparedToolCall
 {
-    const ContentBlock* toolCall;
-    const AgentTool* tool;
+    const ContentBlock* toolCall = nullptr;
+    const AgentTool* tool = nullptr;
     Json args;
 };
 
 struct FinalizedToolCallOutcome
 {
-    const ContentBlock* toolCall;
+    const ContentBlock* toolCall = nullptr;
     ToolResult result;
     bool isError = false;
 };
@@ -247,8 +247,8 @@ ExecutedToolBatch execute_tool_calls_parallel(AgentContext& context,
         start.args = tool_call.arguments;
         emit(start);
 
-        const auto preparation = prepare_tool_call(context, tool_call, signal);
-        Entry entry;
+        auto preparation = prepare_tool_call(context, tool_call, signal);
+        Entry entry{};
         if (preparation.immediate)
         {
             entry.immediate = true;

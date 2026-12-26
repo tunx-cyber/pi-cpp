@@ -34,12 +34,12 @@ struct LoopHarness
     std::shared_ptr<std::atomic<bool>> signal;
 
     explicit LoopHarness(std::vector<AgentTool> tools = {})
+        : transport(std::make_shared<ScriptedTransport>()),
+          signal(std::make_shared<std::atomic<bool>>(false))
     {
-        transport = std::make_shared<ScriptedTransport>();
         config.model = scripted_model();
         config.transport = transport;
         context.tools = std::move(tools);
-        signal = std::make_shared<std::atomic<bool>>(false);
     }
 
     void emit(const AgentEvent& event)
@@ -55,7 +55,7 @@ struct LoopHarness
     }
 };
 
-AgentTool make_tool(std::string name)
+AgentTool make_tool(const std::string& name)
 {
     AgentTool tool;
     tool.name = name;
