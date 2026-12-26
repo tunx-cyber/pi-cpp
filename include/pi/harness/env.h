@@ -97,12 +97,9 @@ class FileSystem
 {
    public:
     virtual ~FileSystem() = default;
-    virtual std::string cwd() const = 0;
     virtual Result<std::string, FileError> absolute_path(const std::string& path) = 0;
     virtual Result<std::string, FileError> join_path(const std::vector<std::string>& parts) = 0;
     virtual Result<std::string, FileError> read_text_file(const std::string& path) = 0;
-    virtual Result<std::vector<std::string>, FileError> read_text_lines(const std::string& path,
-                                                                        int maxLines = -1) = 0;
     /** 逐行流式读取（不把整个文件载入内存）；callback 返回 false 时提前停止。 */
     virtual Result<void, FileError> for_each_line(
         const std::string& path, const std::function<bool(const std::string&)>& callback) = 0;
@@ -112,10 +109,8 @@ class FileSystem
                                                 const std::string& content) = 0;
     virtual Result<FileInfo, FileError> file_info(const std::string& path) = 0;
     virtual Result<std::vector<FileInfo>, FileError> list_dir(const std::string& path) = 0;
-    virtual Result<std::string, FileError> canonical_path(const std::string& path) = 0;
     virtual Result<bool, FileError> exists(const std::string& path) = 0;
     virtual Result<void, FileError> create_dir(const std::string& path, bool recursive = true) = 0;
-    virtual Result<void, FileError> remove(const std::string& path, bool recursive = false) = 0;
 };
 
 /** Shell 执行能力。 */
@@ -133,13 +128,9 @@ class PosixFileSystem : public FileSystem
    public:
     explicit PosixFileSystem(std::string cwd) : cwd_(std::move(cwd)) {}
 
-    std::string cwd() const override { return cwd_; }
-
     Result<std::string, FileError> absolute_path(const std::string& path) override;
     Result<std::string, FileError> join_path(const std::vector<std::string>& parts) override;
     Result<std::string, FileError> read_text_file(const std::string& path) override;
-    Result<std::vector<std::string>, FileError> read_text_lines(const std::string& path,
-                                                                int maxLines) override;
     Result<void, FileError> for_each_line(
         const std::string& path, const std::function<bool(const std::string&)>& callback) override;
     Result<void, FileError> write_file(const std::string& path,
@@ -148,10 +139,8 @@ class PosixFileSystem : public FileSystem
                                         const std::string& content) override;
     Result<FileInfo, FileError> file_info(const std::string& path) override;
     Result<std::vector<FileInfo>, FileError> list_dir(const std::string& path) override;
-    Result<std::string, FileError> canonical_path(const std::string& path) override;
     Result<bool, FileError> exists(const std::string& path) override;
     Result<void, FileError> create_dir(const std::string& path, bool recursive) override;
-    Result<void, FileError> remove(const std::string& path, bool recursive) override;
 
    private:
     std::string resolve(const std::string& path) const;

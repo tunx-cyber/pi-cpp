@@ -292,15 +292,4 @@ Result<std::vector<SessionMetadata>, SessionError> JsonlSessionRepo::list(
     return Result<std::vector<SessionMetadata>, SessionError>::ok_value(std::move(sessions));
 }
 
-Result<void, SessionError> JsonlSessionRepo::remove_session(const SessionMetadata& metadata)
-{
-    const auto removed = fs_.remove(metadata.path, false);
-    if (!removed.ok)
-    {
-        return Result<void, SessionError>::err_value(session_error(
-            SessionErrorCode::Storage, "Failed to delete session: " + removed.error.message));
-    }
-    return Result<void, SessionError>::ok_value();
-}
-
 }  // namespace pi

@@ -17,7 +17,6 @@ enum class SessionErrorCode
     NotFound,
     InvalidSession,
     InvalidEntry,
-    InvalidForkTarget,
     Storage,
     Unknown
 };

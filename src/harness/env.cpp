@@ -100,25 +100,6 @@ Result<std::string, FileError> PosixFileSystem::read_text_file(const std::string
     return Result<std::string, FileError>::ok_value(buffer.str());
 }
 
-Result<std::vector<std::string>, FileError> PosixFileSystem::read_text_lines(
-    const std::string& path, int maxLines)
-{
-    const std::string resolved = resolve(path);
-    std::ifstream file(resolved);
-    if (!file)
-        return Result<std::vector<std::string>, FileError>::err_value(make_file_error(
-            FileErrorCode::NotFound, "Failed to read file: " + errno_message(), resolved));
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(file, line))
-    {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        lines.push_back(std::move(line));
-        if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) break;
-    }
-    return Result<std::vector<std::string>, FileError>::ok_value(std::move(lines));
-}
-
 Result<void, FileError> PosixFileSystem::for_each_line(
     const std::string& path, const std::function<bool(const std::string&)>& callback)
 {
@@ -257,25 +238,6 @@ Result<std::vector<FileInfo>, FileError> PosixFileSystem::list_dir(const std::st
     return Result<std::vector<FileInfo>, FileError>::ok_value(std::move(entries));
 }
 
-Result<std::string, FileError> PosixFileSystem::canonical_path(const std::string& path)
-{
-    const std::string resolved = resolve(path);
-    char* real = realpath(resolved.c_str(), nullptr);
-    if (!real)
-    {
-        if (errno == ENOENT)
-        {
-            return Result<std::string, FileError>::err_value(
-                make_file_error(FileErrorCode::NotFound, "Path does not exist", resolved));
-        }
-        return Result<std::string, FileError>::err_value(
-            make_file_error(FileErrorCode::Unknown, errno_message(), resolved));
-    }
-    std::string result(real);
-    free(real);
-    return Result<std::string, FileError>::ok_value(std::move(result));
-}
-
 Result<bool, FileError> PosixFileSystem::exists(const std::string& path)
 {
     const std::string resolved = resolve(path);
@@ -314,29 +276,6 @@ Result<void, FileError> PosixFileSystem::create_dir(const std::string& path, boo
         }
         if (pos == std::string::npos) break;
         ++pos;
-    }
-    return Result<void, FileError>::ok_value();
-}
-
-Result<void, FileError> PosixFileSystem::remove(const std::string& path, bool recursive)
-{
-    const std::string resolved = resolve(path);
-    const auto info = file_info(resolved);
-    if (!info.ok) return Result<void, FileError>::err_value(info.error);
-    if (info.value.kind == FileKind::Directory && recursive)
-    {
-        const auto entries = list_dir(resolved);
-        if (!entries.ok) return Result<void, FileError>::err_value(entries.error);
-        for (const auto& entry : entries.value)
-        {
-            auto result = remove(entry.path, true);
-            if (!result.ok) return result;
-        }
-    }
-    if (::remove(resolved.c_str()) != 0)
-    {
-        return Result<void, FileError>::err_value(
-            make_file_error(FileErrorCode::Unknown, errno_message(), resolved));
     }
     return Result<void, FileError>::ok_value();
 }

@@ -47,9 +47,6 @@ class Repl
     ~Repl();
 
     int run();
-    void quit() { quit_requested_ = true; }
-    void request_abort();
-    void cycle_model();
 
    private:
     /** 命令菜单/模型选择器最多显示的条目数（超出部分滚动）。 */
@@ -76,6 +73,8 @@ class Repl
     void enter_raw_mode();
     void restore_raw_mode();
     void handle_input();
+    void request_abort();
+    void cycle_model();
     void submit_line();
     void insert_at_cursor(const std::string& text);
     void erase_char_before_cursor();
