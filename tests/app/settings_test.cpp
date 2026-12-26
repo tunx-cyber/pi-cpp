@@ -6,9 +6,9 @@
 
 #include <filesystem>
 #include <fstream>
-#include <optional>
 #include <string>
 
+#include "test_utils/isolated_home.h"
 #include "test_utils/scoped_env_var.h"
 
 namespace pi
@@ -18,55 +18,10 @@ namespace
 
 using pi_test::ScopedEnvVar;
 
-/** 临时切换 cwd（确保不会读到仓库根目录的 .env）。 */
-class ScopedCurrentPath
-{
-   public:
-    explicit ScopedCurrentPath(const std::filesystem::path& path)
-        : old_(std::filesystem::current_path())
-    {
-        std::filesystem::current_path(path);
-    }
-    ~ScopedCurrentPath()
-    {
-        std::error_code ec;
-        std::filesystem::current_path(old_, ec);
-    }
-
-   private:
-    std::filesystem::path old_;
-};
-
-/** 隔离 HOME 与 cwd：既不会读到真实 ~/.pi-cpp，也不会读到仓库 .env。 */
-class SettingsTest : public ::testing::Test
-{
-   protected:
-    void SetUp() override
-    {
-        char temporary[] = "/tmp/pi_settings_test_XXXXXX";
-        ASSERT_NE(mkdtemp(temporary), nullptr);
-        home_ = temporary;
-        const char* old_home = std::getenv("HOME");
-        if (old_home) old_home_ = old_home;
-        ASSERT_EQ(setenv("HOME", home_.c_str(), 1), 0);
-    }
-
-    void TearDown() override
-    {
-        if (old_home_.empty())
-            unsetenv("HOME");
-        else
-            setenv("HOME", old_home_.c_str(), 1);
-        std::filesystem::remove_all(home_);
-    }
-
-    std::string home_;
-    std::string old_home_;
-};
+using SettingsTest = pi_test::IsolatedHomeTest;
 
 TEST_F(SettingsTest, SearchUsesChatKeyOnlyForSameOrigin)
 {
-    ScopedCurrentPath cwd(home_);
     ScopedEnvVar key("PI_API_KEY", "chat-test");
     ScopedEnvVar url("PI_BASE_URL", "https://chat.example/v1");
     ScopedEnvVar search_key("DEEPSEEK_SEARCH_API_KEY");
@@ -87,7 +42,6 @@ TEST_F(SettingsTest, SearchUsesChatKeyOnlyForSameOrigin)
 
 TEST_F(SettingsTest, ProjectSuppliesSeparateSearchCredentials)
 {
-    ScopedCurrentPath cwd(home_);
     ScopedEnvVar key("PI_API_KEY", "chat-test");
     ScopedEnvVar search_key("DEEPSEEK_SEARCH_API_KEY");
     ScopedEnvVar search_url("DEEPSEEK_SEARCH_BASE_URL");
@@ -109,7 +63,6 @@ TEST_F(SettingsTest, DefaultsWithNoEnv)
     ScopedEnvVar sessions_root("PI_SESSIONS_ROOT");
     ScopedEnvVar system_prompt("PI_SYSTEM_PROMPT");
     ScopedEnvVar theme("PI_THEME");
-    ScopedCurrentPath cwd(home_);
 
     const auto settings = Settings::load();
     EXPECT_TRUE(settings.apiKey.empty());
@@ -127,7 +80,6 @@ TEST_F(SettingsTest, ReadsApiKeyWithPrecedence)
     ScopedEnvVar openai_key("OPENAI_API_KEY");
     ScopedEnvVar deepseek_key("DEEPSEEK_API_KEY");
     ScopedEnvVar base_url("PI_BASE_URL");
-    ScopedCurrentPath cwd(home_);
 
     // DEEPSEEK_API_KEY 不再是受支持的变量
     setenv("DEEPSEEK_API_KEY", "deepseek-key", 1);
@@ -144,7 +96,6 @@ TEST_F(SettingsTest, NormalizesBareBaseUrl)
 {
     ScopedEnvVar base_url("PI_BASE_URL");
     ScopedEnvVar api_key("PI_API_KEY");
-    ScopedCurrentPath cwd(home_);
 
     setenv("PI_BASE_URL", "https://api.example.com", 1);
     EXPECT_EQ(Settings::load().baseUrl, "https://api.example.com/v1");
@@ -166,7 +117,6 @@ TEST_F(SettingsTest, ReadsModelThinkingThemeAndPaths)
     ScopedEnvVar sessions_root("PI_SESSIONS_ROOT", "/tmp/pi-test-sessions");
     ScopedEnvVar system_prompt("PI_SYSTEM_PROMPT", "custom system prompt");
     ScopedEnvVar theme("PI_THEME", "mono");
-    ScopedCurrentPath cwd(home_);
 
     const auto settings = Settings::load();
     EXPECT_EQ(settings.model, "mimo-v2.6-flash");
@@ -181,7 +131,6 @@ TEST_F(SettingsTest, ReadsProjectDotEnv)
     ScopedEnvVar api_key("PI_API_KEY");
     ScopedEnvVar base_url("PI_BASE_URL");
     ScopedEnvVar model("PI_MODEL");
-    ScopedCurrentPath cwd(home_);
 
     {
         std::ofstream file(std::filesystem::path(home_) / ".env");
@@ -198,7 +147,6 @@ TEST_F(SettingsTest, ProcessEnvOverridesDotEnv)
 {
     ScopedEnvVar api_key("PI_API_KEY");
     ScopedEnvVar model("PI_MODEL", "from-env");
-    ScopedCurrentPath cwd(home_);
 
     {
         std::ofstream file(std::filesystem::path(home_) / ".env");
@@ -215,7 +163,6 @@ TEST_F(SettingsTest, IgnoresSettingsJson)
     ScopedEnvVar base_url("PI_BASE_URL");
     ScopedEnvVar model("PI_MODEL");
     ScopedEnvVar theme("PI_THEME");
-    ScopedCurrentPath cwd(home_);
 
     const auto dir = std::filesystem::path(home_) / ".pi-cpp";
     std::filesystem::create_directories(dir);

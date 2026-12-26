@@ -2,91 +2,24 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <optional>
 #include <string>
 
 #include "pi/ai/model_registry.h"
 #include "test_utils/fake_http_server.h"
+#include "test_utils/isolated_home.h"
+#include "test_utils/scoped_env_var.h"
 
 namespace pi
 {
 namespace
 {
 
-/** 临时清除环境变量（析构时恢复）。 */
-class ScopedEnvVar
-{
-   public:
-    explicit ScopedEnvVar(const char* name) : name_(name)
-    {
-        if (const char* value = std::getenv(name)) old_ = std::string(value);
-        unsetenv(name);
-    }
-    ~ScopedEnvVar()
-    {
-        if (old_)
-            setenv(name_.c_str(), old_->c_str(), 1);
-        else
-            unsetenv(name_.c_str());
-    }
+using AgentSessionModelsTest = pi_test::IsolatedHomeTest;
 
-   private:
-    std::string name_;
-    std::optional<std::string> old_;
-};
-
-/** 临时切换 cwd（避免读到仓库根目录的 .env）。 */
-class ScopedCurrentPath
-{
-   public:
-    explicit ScopedCurrentPath(const std::filesystem::path& path)
-        : old_(std::filesystem::current_path())
-    {
-        std::filesystem::current_path(path);
-    }
-    ~ScopedCurrentPath()
-    {
-        std::error_code ec;
-        std::filesystem::current_path(old_, ec);
-    }
-
-   private:
-    std::filesystem::path old_;
-};
-
-/** 临时 HOME（避免测试读到/写入真实的 ~/.pi-cpp）。 */
-class ScopedHome
-{
-   public:
-    ScopedHome()
-    {
-        char path[] = "/tmp/pi_agent_session_home_XXXXXX";
-        if (mkdtemp(path) == nullptr) return;
-        root_ = path;
-        if (const char* old = std::getenv("HOME")) old_ = std::string(old);
-        setenv("HOME", root_.c_str(), 1);
-    }
-    const std::string& path() const { return root_; }
-    ~ScopedHome()
-    {
-        if (old_)
-            setenv("HOME", old_->c_str(), 1);
-        else
-            unsetenv("HOME");
-        if (!root_.empty()) std::filesystem::remove_all(root_);
-    }
-
-   private:
-    std::string root_;
-    std::optional<std::string> old_;
-};
-
-TEST(AgentSessionModelsTest, ListsModelsFromOpenAiCompatibleEndpoint)
+TEST_F(AgentSessionModelsTest, ListsModelsFromOpenAiCompatibleEndpoint)
 {
     pi_test::FakeHttpServer server;
     server.set_handler(
@@ -96,8 +29,8 @@ TEST(AgentSessionModelsTest, ListsModelsFromOpenAiCompatibleEndpoint)
     Settings settings;
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
 
     const auto list = session.list_models();
     ASSERT_TRUE(list.error.empty()) << list.error;
@@ -110,7 +43,7 @@ TEST(AgentSessionModelsTest, ListsModelsFromOpenAiCompatibleEndpoint)
     EXPECT_EQ(requests[0].path, "/v1/models");
 }
 
-TEST(AgentSessionModelsTest, ReportsEndpointFailureWithoutThrowing)
+TEST_F(AgentSessionModelsTest, ReportsEndpointFailureWithoutThrowing)
 {
     pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
@@ -120,15 +53,15 @@ TEST(AgentSessionModelsTest, ReportsEndpointFailureWithoutThrowing)
     Settings settings;
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
 
     const auto list = session.list_models();
     EXPECT_TRUE(list.models.empty());
     EXPECT_EQ(list.error, "service unavailable");
 }
 
-TEST(AgentSessionModelsTest, ResolvesDefaultModelFromEndpoint)
+TEST_F(AgentSessionModelsTest, ResolvesDefaultModelFromEndpoint)
 {
     pi_test::FakeHttpServer server;
     server.set_handler(
@@ -138,8 +71,8 @@ TEST(AgentSessionModelsTest, ResolvesDefaultModelFromEndpoint)
     Settings settings;
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     // 未配置模型 → 默认模型 = GET /models 返回的第一个模型
@@ -155,7 +88,7 @@ TEST(AgentSessionModelsTest, ResolvesDefaultModelFromEndpoint)
     EXPECT_EQ(server.requests().size(), 2U);
 }
 
-TEST(AgentSessionModelsTest, SkipsNonChatModelsWhenPickingDefault)
+TEST_F(AgentSessionModelsTest, SkipsNonChatModelsWhenPickingDefault)
 {
     // 端点把语音/向量模型排在前面时，默认模型应选第一个对话模型
     pi_test::FakeHttpServer server;
@@ -170,8 +103,8 @@ TEST(AgentSessionModelsTest, SkipsNonChatModelsWhenPickingDefault)
     Settings settings;
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-nonchat");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     std::string error;
@@ -179,7 +112,7 @@ TEST(AgentSessionModelsTest, SkipsNonChatModelsWhenPickingDefault)
     EXPECT_EQ(session.model().id, "mimo-v2.6-flash");
 }
 
-TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointListsIt)
+TEST_F(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointListsIt)
 {
     // 换 baseUrl 后旧模型（deepseek-flash）不在新端点列表里：改用端点第一个模型并提示
     pi_test::FakeHttpServer server;
@@ -194,8 +127,8 @@ TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointListsIt)
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
     settings.model = "deepseek-flash";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-switch");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
     ASSERT_EQ(session.model().id, "deepseek-flash");
 
@@ -206,7 +139,7 @@ TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointListsIt)
     EXPECT_TRUE(notice.empty());
 }
 
-TEST(AgentSessionModelsTest, NotifiesWhenConfiguredModelMissingFromEndpoint)
+TEST_F(AgentSessionModelsTest, NotifiesWhenConfiguredModelMissingFromEndpoint)
 {
     pi_test::FakeHttpServer server;
     server.set_handler(
@@ -219,8 +152,8 @@ TEST(AgentSessionModelsTest, NotifiesWhenConfiguredModelMissingFromEndpoint)
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
     settings.model = "deepseek-flash";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-missing");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     std::string error;
@@ -231,7 +164,7 @@ TEST(AgentSessionModelsTest, NotifiesWhenConfiguredModelMissingFromEndpoint)
     EXPECT_NE(notice.find("mimo-v2.5"), std::string::npos) << notice;
 }
 
-TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointIsUnavailable)
+TEST_F(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointIsUnavailable)
 {
     pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
@@ -242,8 +175,8 @@ TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointIsUnavailable)
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
     settings.model = "model-a";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-offline");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     std::string error;
@@ -254,7 +187,7 @@ TEST(AgentSessionModelsTest, KeepsConfiguredModelWhenEndpointIsUnavailable)
     EXPECT_EQ(session.model().id, "model-a");
 }
 
-TEST(AgentSessionModelsTest, EnsureModelReportsEndpointFailure)
+TEST_F(AgentSessionModelsTest, EnsureModelReportsEndpointFailure)
 {
     pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
@@ -264,8 +197,8 @@ TEST(AgentSessionModelsTest, EnsureModelReportsEndpointFailure)
     Settings settings;
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     std::string error;
@@ -274,7 +207,7 @@ TEST(AgentSessionModelsTest, EnsureModelReportsEndpointFailure)
     EXPECT_TRUE(session.model().id.empty());
 }
 
-TEST(AgentSessionModelsTest, RemoteModelInheritsFamilyCapabilities)
+TEST_F(AgentSessionModelsTest, RemoteModelInheritsFamilyCapabilities)
 {
     // 端点只返回 id：默认模型仍应带上 reasoning/thinking 映射，而不是被当成纯文本模型
     pi_test::FakeHttpServer server;
@@ -285,8 +218,8 @@ TEST(AgentSessionModelsTest, RemoteModelInheritsFamilyCapabilities)
     Settings settings;
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-family");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     std::string error;
@@ -297,9 +230,8 @@ TEST(AgentSessionModelsTest, RemoteModelInheritsFamilyCapabilities)
     EXPECT_FALSE(session.model().thinkingLevelMap.empty());
 }
 
-TEST(AgentSessionModelsTest, SubagentUsesCurrentModelAndThinkingAfterSwitchAndResume)
+TEST_F(AgentSessionModelsTest, SubagentUsesCurrentModelAndThinkingAfterSwitchAndResume)
 {
-    ScopedHome home;
     pi_test::FakeHttpServer server;
     server.set_handler(
         [turn = 0](const auto&, const auto&) mutable
@@ -317,8 +249,8 @@ TEST(AgentSessionModelsTest, SubagentUsesCurrentModelAndThinkingAfterSwitchAndRe
     settings.model = "deepseek-v4-flash";
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = home.path() + "/sessions";
-    AgentSession session(settings, home.path());
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
     session.set_tools({});
     const auto first = session.current_session_id();
@@ -344,11 +276,10 @@ TEST(AgentSessionModelsTest, SubagentUsesCurrentModelAndThinkingAfterSwitchAndRe
     }
 }
 
-TEST(AgentSessionModelsTest, InjectsSkillsIntoSystemPrompt)
+TEST_F(AgentSessionModelsTest, InjectsSkillsIntoSystemPrompt)
 {
     // ~/.pi-cpp/skills 下的 SKILL.md 必须进入 system prompt，模型才"看得到"技能
-    ScopedHome home;
-    const auto skill_dir = std::filesystem::path(home.path()) / ".pi-cpp" / "skills" / "demo";
+    const auto skill_dir = std::filesystem::path(home_) / ".pi-cpp" / "skills" / "demo";
     std::filesystem::create_directories(skill_dir);
     {
         std::ofstream file(skill_dir / "SKILL.md");
@@ -358,8 +289,8 @@ TEST(AgentSessionModelsTest, InjectsSkillsIntoSystemPrompt)
     Settings settings;
     settings.baseUrl = "http://127.0.0.1:1";  // 已有模型，不会请求端点
     settings.model = "deepseek-v4-pro";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-skills");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     const std::string prompt = session.system_prompt();
@@ -368,15 +299,14 @@ TEST(AgentSessionModelsTest, InjectsSkillsIntoSystemPrompt)
     EXPECT_NE(prompt.find("Demo skill"), std::string::npos);
 }
 
-TEST(AgentSessionModelsTest, NewSessionStartsFreshTranscript)
+TEST_F(AgentSessionModelsTest, NewSessionStartsFreshTranscript)
 {
     // /clear 走 new_session：必须换新会话文件并清空 transcript
-    ScopedHome home;
     Settings settings;
     settings.baseUrl = "http://127.0.0.1:1";
     settings.model = "deepseek-v4-pro";
-    settings.sessionsRoot = "/tmp/pi-agent-session-test-sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-clear");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
     const std::string first = session.current_session_id();
     EXPECT_FALSE(first.empty());
@@ -386,12 +316,10 @@ TEST(AgentSessionModelsTest, NewSessionStartsFreshTranscript)
     EXPECT_TRUE(session.messages().empty());
 }
 
-TEST(AgentSessionModelsTest, DoesNotWriteSettingsJson)
+TEST_F(AgentSessionModelsTest, DoesNotWriteSettingsJson)
 {
     // settings.json 已废弃：切换模型 / thinking 只写会话 JSONL，不再落配置文件
-    ScopedHome home;
-    ScopedEnvVar pi_model("PI_MODEL");
-    ScopedCurrentPath cwd(home.path());
+    pi_test::ScopedEnvVar pi_model("PI_MODEL");
 
     pi_test::FakeHttpServer server;
     server.set_handler([](const std::string&, const std::map<std::string, std::string>&)
@@ -400,8 +328,8 @@ TEST(AgentSessionModelsTest, DoesNotWriteSettingsJson)
     Settings settings;
     settings.baseUrl = server.base_url();
     settings.apiKey = "test-key";
-    settings.sessionsRoot = home.path() + "/sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-autopersist");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     std::string error;
@@ -410,18 +338,17 @@ TEST(AgentSessionModelsTest, DoesNotWriteSettingsJson)
     session.set_model("model-b");
 
     EXPECT_FALSE(
-        std::filesystem::exists(std::filesystem::path(home.path()) / ".pi-cpp" / "settings.json"));
+        std::filesystem::exists(std::filesystem::path(home_) / ".pi-cpp" / "settings.json"));
 }
 
-TEST(AgentSessionModelsTest, ThinkingLevelIsNotClampedByModel)
+TEST_F(AgentSessionModelsTest, ThinkingLevelIsNotClampedByModel)
 {
     // 不再根据模型能力过滤 thinking：用户选什么就用什么，真实请求失败时报错
-    ScopedHome home;
     Settings settings;
     settings.baseUrl = "http://127.0.0.1:1";
     settings.model = "deepseek-v4-pro";
-    settings.sessionsRoot = home.path() + "/sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-thinking-noclamp");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
 
     session.set_thinking(ThinkingLevel::Medium);
@@ -432,15 +359,14 @@ TEST(AgentSessionModelsTest, ThinkingLevelIsNotClampedByModel)
     EXPECT_EQ(session.thinking_level(), ThinkingLevel::Medium);
 }
 
-TEST(AgentSessionModelsTest, SetThinkingKeepsCurrentModel)
+TEST_F(AgentSessionModelsTest, SetThinkingKeepsCurrentModel)
 {
     // 没有 cwd 持久化了：先 /model 再 /thinking 不能把当前模型改回去
-    ScopedHome home;
     Settings settings;
     settings.baseUrl = "http://127.0.0.1:1";  // 已有模型，不会请求端点
     settings.model = "deepseek-flash";
-    settings.sessionsRoot = home.path() + "/sessions";
-    AgentSession session(settings, "/tmp/pi-agent-session-test-cwd-thinking");
+    settings.sessionsRoot = home_ + "/sessions";
+    AgentSession session(settings, home_);
     session.new_session();
     session.set_model("model-x");
     session.set_thinking(ThinkingLevel::Off);

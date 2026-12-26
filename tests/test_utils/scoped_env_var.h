@@ -19,6 +19,9 @@ class ScopedEnvVar
         else
             unsetenv(name);
     }
+    ScopedEnvVar(const ScopedEnvVar&) = delete;
+    ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
+
     ~ScopedEnvVar()
     {
         if (old_)
