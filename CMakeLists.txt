@@ -121,6 +121,8 @@ add_library(pi_app STATIC
   src/app/images.cpp
   src/app/memory_monitor.cpp
   src/app/repl.cpp
+  src/app/repl_events.cpp
+  src/app/repl_render.cpp
   src/app/repl_commands.cpp
   src/app/conversation_format.cpp
   src/app/terminal_input.cpp

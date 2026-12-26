@@ -67,7 +67,7 @@ class Repl
         Type type = Type::Delta;
         std::string text;
         std::string toolName;
-        std::string detail;    // ToolStart=命令参数, ToolEnd=截断后的输出
+        std::string detail;    // ToolStart=命令参数, ToolEnd=待显示的输出
         bool isError = false;  // ToolEnd：工具失败（打印 failed 而不是 done）
     };
 
@@ -84,6 +84,12 @@ class Repl
     /** 在 worker 线程执行手动压缩（不阻塞 UI；Esc 可取消）。 */
     void start_compact();
 
+    // ---------- 事件 ----------
+
+    void handle_agent_event(const AgentEvent& event);
+    void enqueue(UiEvent event);
+    void drain_events();
+
     // ---------- 渲染 ----------
 
     void draw_prompt();
@@ -91,8 +97,8 @@ class Repl
     void clear_rendered_area();
     /** 在当前提示区打印一行文本（先清掉菜单/选择器，避免覆盖）。 */
     void print_above_prompt(const std::string& text);
-    void drain_events();
-    void enqueue(UiEvent event);
+    void print_tool_start(const UiEvent& event);
+    void print_tool_end(const UiEvent& event);
     void print_banner();
     void print_status();
     /** 把当前会话的完整对话回放到终端（/resume 与 --resume 启动时）。 */
