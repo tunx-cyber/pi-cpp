@@ -7,6 +7,9 @@
 namespace pi
 {
 
+/** 用于估算 token 和生成摘要。遇到不可序列化的值时返回占位文本。 */
+std::string safe_json_stringify(const Json& value);
+
 /** 修复字符串字面量中的控制字符与非法转义（对应 pi 的 repairJson）。 */
 std::string repair_json(const std::string& json);
 

@@ -7,6 +7,12 @@ namespace pi
 namespace
 {
 
+TEST(JsonUtilTest, StringifiesToolArgumentsForSummaries)
+{
+    EXPECT_EQ(safe_json_stringify(Json{{"n", 1}}), R"({"n":1})");
+    EXPECT_EQ(safe_json_stringify(std::string("\xff")), "[unserializable]");
+}
+
 TEST(JsonUtilTest, ParsesValidJson)
 {
     const Json parsed = parse_streaming_json("{\"a\":1}");

@@ -93,6 +93,7 @@ add_library(pi_core STATIC
   src/harness/session_codec.cpp
   src/harness/jsonl_repo.cpp
   src/harness/compaction.cpp
+  src/harness/compaction_summary.cpp
   src/harness/skills.cpp
   src/harness/prompt_templates.cpp
   src/harness/agent_harness.cpp

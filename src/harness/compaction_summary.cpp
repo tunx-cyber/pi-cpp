@@ -1,0 +1,373 @@
+#include <cmath>
+
+#include <algorithm>
+#include <utility>
+
+#include "pi/ai/json_util.h"
+#include "pi/harness/compaction.h"
+
+namespace pi
+{
+
+namespace
+{
+
+CompactionError compaction_error(CompactionErrorCode code, const std::string& message)
+{
+    CompactionError error;
+    error.code = code;
+    error.message = message;
+    return error;
+}
+
+constexpr int64_t kToolResultMaxChars = 2000;
+
+constexpr const char* kSummarizationSystemPrompt =
+    "You are a context summarization assistant. Your task is to read a conversation between a user "
+    "and an AI coding "
+    "assistant, then produce a structured summary following the exact format specified.\n\nDo NOT "
+    "continue the "
+    "conversation. Do NOT respond to any questions in the conversation. ONLY output the structured "
+    "summary.";
+
+constexpr const char* kSummarizationPrompt =
+    "The messages above are a conversation to summarize. Create a structured context checkpoint "
+    "summary that another "
+    "LLM will use to continue the work.\n\nUse this EXACT format:\n\n## Goal\n[What is the user "
+    "trying to accomplish? "
+    "Can be multiple items if the session covers different tasks.]\n\n## Constraints & "
+    "Preferences\n- [Any "
+    "constraints, preferences, or requirements mentioned by user]\n- [Or \"(none)\" if none were "
+    "mentioned]\n\n## "
+    "Progress\n### Done\n- [x] [Completed tasks/changes]\n\n### In Progress\n- [ ] [Current "
+    "work]\n\n### Blocked\n- "
+    "[Issues preventing progress, if any]\n\n## Key Decisions\n- **[Decision]**: [Brief "
+    "rationale]\n\n## Next "
+    "Steps\n1. [Ordered list of what should happen next]\n\n## Critical Context\n- [Any data, "
+    "examples, or references "
+    "needed to continue]\n- [Or \"(none)\" if not applicable]\n\nKeep each section concise. "
+    "Preserve exact file paths, "
+    "function names, and error messages.";
+
+constexpr const char* kUpdateSummarizationPrompt =
+    "The messages above are NEW conversation messages to incorporate into the existing summary "
+    "provided in "
+    "<previous-summary> tags.\n\nUpdate the existing structured summary with new information. "
+    "RULES:\n- PRESERVE all "
+    "existing information from the previous summary\n- ADD new progress, decisions, and context "
+    "from the new "
+    "messages\n- UPDATE the Progress section: move items from \"In Progress\" to \"Done\" when "
+    "completed\n- UPDATE "
+    "\"Next Steps\" based on what was accomplished\n- PRESERVE exact file paths, function names, "
+    "and error "
+    "messages\n- If something is no longer relevant, you may remove it\n\nUse this EXACT "
+    "format:\n\n## Goal\n[Preserve "
+    "existing goals, add new ones if the task expanded]\n\n## Constraints & Preferences\n- "
+    "[Preserve existing, add new "
+    "ones discovered]\n\n## Progress\n### Done\n- [x] [Include previously done items AND newly "
+    "completed items]\n\n### "
+    "In Progress\n- [ ] [Current work - update based on progress]\n\n### Blocked\n- [Current "
+    "blockers - remove if "
+    "resolved]\n\n## Key Decisions\n- **[Decision]**: [Brief rationale] (preserve all previous, "
+    "add new)\n\n## Next "
+    "Steps\n1. [Update based on current state]\n\n## Critical Context\n- [Preserve important "
+    "context, add new if "
+    "needed]\n\nKeep each section concise. Preserve exact file paths, function names, and error "
+    "messages.";
+
+constexpr const char* kTurnPrefixSummarizationPrompt =
+    "This is the PREFIX of a turn that was too large to keep. The SUFFIX (recent work) is "
+    "retained.\n\nSummarize the "
+    "prefix to provide context for the retained suffix:\n\n## Original Request\n[What did the user "
+    "ask for in this "
+    "turn?]\n\n## Early Progress\n- [Key decisions and work done in the prefix]\n\n## Context for "
+    "Suffix\n- "
+    "[Information needed to understand the retained recent work]\n\nBe concise. Focus on what's "
+    "needed to understand "
+    "the kept suffix.";
+
+std::string truncate_for_summary(const std::string& text, int64_t maxChars)
+{
+    if (static_cast<int64_t>(text.size()) <= maxChars) return text;
+    const int64_t truncated = static_cast<int64_t>(text.size()) - maxChars;
+    return text.substr(0, static_cast<size_t>(maxChars)) + "\n\n[... " + std::to_string(truncated) +
+           " more characters truncated]";
+}
+
+/** 用最终组装的 prompt 文本发起摘要请求（调用方负责拼装完整 prompt）。 */
+Result<std::string, CompactionError> generate_summary_internal(
+    const std::string& promptText, const ModelInfo& model, int64_t maxTokens,
+    const std::shared_ptr<TransportAdapter>& transport, const std::optional<std::string>& apiKey,
+    const std::shared_ptr<std::atomic<bool>>& signal, std::optional<ThinkingLevel> thinkingLevel)
+{
+    StreamRequestOptions opts;
+    opts.apiKey = apiKey;
+    opts.maxTokens = static_cast<int>(
+        std::min<int64_t>(maxTokens, model.maxTokens > 0 ? model.maxTokens : maxTokens));
+    opts.systemPrompt = kSummarizationSystemPrompt;
+    opts.abort = signal;
+    opts.reasoning =
+        thinkingLevel && *thinkingLevel != ThinkingLevel::Off ? thinkingLevel : std::nullopt;
+
+    const Message result = transport->complete_chat(model, {Message::user(promptText)}, opts);
+    if (result.stopReason == StopReason::Aborted)
+    {
+        return Result<std::string, CompactionError>::err_value(compaction_error(
+            CompactionErrorCode::Aborted,
+            result.errorMessage.empty() ? "Summarization aborted" : result.errorMessage));
+    }
+    if (result.stopReason == StopReason::Error)
+    {
+        return Result<std::string, CompactionError>::err_value(compaction_error(
+            CompactionErrorCode::SummarizationFailed,
+            "Summarization failed: " +
+                (result.errorMessage.empty() ? "Unknown error" : result.errorMessage)));
+    }
+    std::string text;
+    for (const auto& block : result.content)
+    {
+        if (block.type == BlockType::Text) text += block.text;
+    }
+    return Result<std::string, CompactionError>::ok_value(std::move(text));
+}
+
+}  // namespace
+
+std::string serialize_conversation(const std::vector<Message>& messages)
+{
+    std::vector<std::string> parts;
+    for (const auto& msg : messages)
+    {
+        if (msg.role == Role::User)
+        {
+            std::string content;
+            for (const auto& block : msg.content)
+            {
+                if (block.type == BlockType::Text) content += block.text;
+            }
+            if (!content.empty()) parts.push_back("[User]: " + content);
+        }
+        else if (msg.role == Role::Assistant)
+        {
+            std::vector<std::string> text_parts, thinking_parts, tool_calls;
+            for (const auto& block : msg.content)
+            {
+                if (block.type == BlockType::Text)
+                {
+                    text_parts.push_back(block.text);
+                }
+                else if (block.type == BlockType::Thinking)
+                {
+                    thinking_parts.push_back(block.thinking);
+                }
+                else if (block.type == BlockType::ToolCall)
+                {
+                    std::vector<std::string> args;
+                    for (auto it = block.arguments.begin(); it != block.arguments.end(); ++it)
+                    {
+                        args.push_back(it.key() + "=" + safe_json_stringify(it.value()));
+                    }
+                    std::string args_str;
+                    for (size_t i = 0; i < args.size(); ++i)
+                    {
+                        if (i > 0) args_str += ", ";
+                        args_str += args[i];
+                    }
+                    tool_calls.push_back(block.name + "(" + args_str + ")");
+                }
+            }
+            std::string joined_thinking;
+            for (size_t i = 0; i < thinking_parts.size(); ++i)
+            {
+                if (i > 0) joined_thinking += "\n";
+                joined_thinking += thinking_parts[i];
+            }
+            std::string joined_text;
+            for (size_t i = 0; i < text_parts.size(); ++i)
+            {
+                if (i > 0) joined_text += "\n";
+                joined_text += text_parts[i];
+            }
+            std::string joined_calls;
+            for (size_t i = 0; i < tool_calls.size(); ++i)
+            {
+                if (i > 0) joined_calls += "; ";
+                joined_calls += tool_calls[i];
+            }
+            if (!joined_thinking.empty())
+                parts.push_back("[Assistant thinking]: " + joined_thinking);
+            if (!joined_text.empty()) parts.push_back("[Assistant]: " + joined_text);
+            if (!joined_calls.empty()) parts.push_back("[Assistant tool calls]: " + joined_calls);
+        }
+        else if (msg.role == Role::ToolResult)
+        {
+            std::string content;
+            for (const auto& block : msg.content)
+            {
+                if (block.type == BlockType::Text) content += block.text;
+            }
+            if (!content.empty())
+                parts.push_back("[Tool result]: " +
+                                truncate_for_summary(content, kToolResultMaxChars));
+        }
+    }
+    std::string out;
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        if (i > 0) out += "\n\n";
+        out += parts[i];
+    }
+    return out;
+}
+
+std::pair<std::vector<std::string>, std::vector<std::string>> compute_file_lists(
+    const FileOperations& fileOps)
+{
+    std::set<std::string> modified_set = fileOps.edited;
+    modified_set.insert(fileOps.written.begin(), fileOps.written.end());
+    std::vector<std::string> read_only;
+    for (const auto& f : fileOps.read)
+    {
+        if (modified_set.find(f) == modified_set.end()) read_only.push_back(f);
+    }
+    std::vector<std::string> modified(modified_set.begin(), modified_set.end());
+    std::sort(read_only.begin(), read_only.end());
+    std::sort(modified.begin(), modified.end());
+    return {std::move(read_only), std::move(modified)};
+}
+
+std::string format_file_operations(const std::vector<std::string>& readFiles,
+                                   const std::vector<std::string>& modifiedFiles)
+{
+    std::vector<std::string> sections;
+    if (!readFiles.empty())
+    {
+        std::string section = "<read-files>\n";
+        for (size_t i = 0; i < readFiles.size(); ++i)
+        {
+            if (i > 0) section += "\n";
+            section += readFiles[i];
+        }
+        section += "\n</read-files>";
+        sections.push_back(std::move(section));
+    }
+    if (!modifiedFiles.empty())
+    {
+        std::string section = "<modified-files>\n";
+        for (size_t i = 0; i < modifiedFiles.size(); ++i)
+        {
+            if (i > 0) section += "\n";
+            section += modifiedFiles[i];
+        }
+        section += "\n</modified-files>";
+        sections.push_back(std::move(section));
+    }
+    if (sections.empty()) return "";
+    std::string out = "\n\n";
+    for (size_t i = 0; i < sections.size(); ++i)
+    {
+        if (i > 0) out += "\n\n";
+        out += sections[i];
+    }
+    return out;
+}
+
+Result<std::string, CompactionError> generate_summary(
+    const std::vector<AgentMessage>& currentMessages, const ModelInfo& model, int64_t reserveTokens,
+    const std::shared_ptr<TransportAdapter>& transport, const std::optional<std::string>& apiKey,
+    const std::shared_ptr<std::atomic<bool>>& signal, const std::string& customInstructions,
+    const std::string& previousSummary, std::optional<ThinkingLevel> thinkingLevel)
+{
+    const int64_t max_tokens = static_cast<int64_t>(std::floor(0.8 * reserveTokens));
+    std::string base_prompt =
+        previousSummary.empty() ? kSummarizationPrompt : kUpdateSummarizationPrompt;
+    if (!customInstructions.empty())
+    {
+        base_prompt += "\n\nAdditional focus: " + customInstructions;
+    }
+    const std::string conversation_text = serialize_conversation(currentMessages);
+    // 完整 prompt 在此一次性拼装（此前曾由 generate_summary_internal 再包一层
+    // <conversation>，导致对话内容在请求中出现两次）。
+    std::string prompt_text = "<conversation>\n" + conversation_text + "\n</conversation>\n\n";
+    if (!previousSummary.empty())
+    {
+        prompt_text += "<previous-summary>\n" + previousSummary + "\n</previous-summary>\n\n";
+    }
+    prompt_text += base_prompt;
+    return generate_summary_internal(prompt_text, model, max_tokens, transport, apiKey, signal,
+                                     thinkingLevel);
+}
+
+Result<CompactionResult, CompactionError> compact(
+    const CompactionPreparation& preparation, const ModelInfo& model,
+    const std::shared_ptr<TransportAdapter>& transport, const std::optional<std::string>& apiKey,
+    const std::shared_ptr<std::atomic<bool>>& signal, const std::string& customInstructions,
+    std::optional<ThinkingLevel> thinkingLevel)
+{
+    if (preparation.firstKeptEntryId.empty())
+    {
+        return Result<CompactionResult, CompactionError>::err_value(
+            compaction_error(CompactionErrorCode::InvalidSession,
+                             "First kept entry has no UUID - session may need migration"));
+    }
+
+    std::string summary;
+    if (preparation.isSplitTurn && !preparation.turnPrefixMessages.empty())
+    {
+        Result<std::string, CompactionError> history_result;
+        if (!preparation.messagesToSummarize.empty())
+        {
+            history_result =
+                generate_summary(preparation.messagesToSummarize, model,
+                                 preparation.settings.reserveTokens, transport, apiKey, signal,
+                                 customInstructions, preparation.previousSummary, thinkingLevel);
+        }
+        else
+        {
+            history_result =
+                Result<std::string, CompactionError>::ok_value(std::string("No prior history."));
+        }
+        if (!history_result.ok)
+        {
+            return Result<CompactionResult, CompactionError>::err_value(history_result.error);
+        }
+        // turn prefix 摘要（简化：与主摘要共用生成函数）
+        const int64_t max_tokens =
+            static_cast<int64_t>(std::floor(0.5 * preparation.settings.reserveTokens));
+        const std::string conversation_text =
+            serialize_conversation(preparation.turnPrefixMessages);
+        const std::string prompt_text = "<conversation>\n" + conversation_text +
+                                        "\n</conversation>\n\n" + kTurnPrefixSummarizationPrompt;
+        const auto prefix_result = generate_summary_internal(
+            prompt_text, model, max_tokens, transport, apiKey, signal, thinkingLevel);
+        if (!prefix_result.ok)
+        {
+            return Result<CompactionResult, CompactionError>::err_value(prefix_result.error);
+        }
+        summary = history_result.value + "\n\n---\n\n**Turn Context (split turn):**\n\n" +
+                  prefix_result.value;
+    }
+    else
+    {
+        const auto summary_result = generate_summary(
+            preparation.messagesToSummarize, model, preparation.settings.reserveTokens, transport,
+            apiKey, signal, customInstructions, preparation.previousSummary, thinkingLevel);
+        if (!summary_result.ok)
+        {
+            return Result<CompactionResult, CompactionError>::err_value(summary_result.error);
+        }
+        summary = summary_result.value;
+    }
+
+    const auto [read_files, modified_files] = compute_file_lists(preparation.fileOps);
+    summary += format_file_operations(read_files, modified_files);
+
+    CompactionResult result;
+    result.summary = std::move(summary);
+    result.firstKeptEntryId = preparation.firstKeptEntryId;
+    result.tokensBefore = preparation.tokensBefore;
+    result.details = Json{{"readFiles", read_files}, {"modifiedFiles", modified_files}};
+    return Result<CompactionResult, CompactionError>::ok_value(std::move(result));
+}
+
+}  // namespace pi

@@ -106,6 +106,18 @@ std::string longest_valid_json_prefix(const std::string& text)
 
 }  // namespace
 
+std::string safe_json_stringify(const Json& value)
+{
+    try
+    {
+        return value.dump();
+    }
+    catch (...)
+    {
+        return "[unserializable]";
+    }
+}
+
 std::string repair_json(const std::string& json)
 {
     std::string repaired;
