@@ -601,6 +601,18 @@ class SocketHttpClient final : public HttpClient
 };
 }  // namespace
 
+bool same_http_origin(std::string_view lhs, std::string_view rhs)
+{
+    try
+    {
+        return parse_url(lhs).same_origin(parse_url(rhs));
+    }
+    catch (const std::runtime_error&)
+    {
+        return false;
+    }
+}
+
 std::unique_ptr<HttpClient> make_http_client(std::shared_ptr<std::atomic<bool>> abort)
 {
     return std::make_unique<SocketHttpClient>(std::move(abort));

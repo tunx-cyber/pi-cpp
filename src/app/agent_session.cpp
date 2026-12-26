@@ -9,6 +9,7 @@
 
 #include "pi/agent/subagent_tool.h"
 #include "pi/ai/model_registry.h"
+#include "pi/app/commands.h"
 #include "pi/harness/skills.h"
 
 namespace pi
@@ -288,6 +289,8 @@ Usage AgentSession::last_turn_usage() const
     std::lock_guard<std::mutex> lock(usage_mutex_);
     return last_turn_usage_;
 }
+
+void AgentSession::load_coding_tools() { set_tools(make_coding_tools(cwd_, settings_.webSearch)); }
 
 void AgentSession::set_tools(std::vector<AgentTool> tools)
 {

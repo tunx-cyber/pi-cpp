@@ -64,6 +64,41 @@ class SettingsTest : public ::testing::Test
     std::string old_home_;
 };
 
+TEST_F(SettingsTest, SearchUsesChatKeyOnlyForSameOrigin)
+{
+    ScopedCurrentPath cwd(home_);
+    ScopedEnvVar key("PI_API_KEY", "chat-test");
+    ScopedEnvVar url("PI_BASE_URL", "https://chat.example/v1");
+    ScopedEnvVar search_key("DEEPSEEK_SEARCH_API_KEY");
+    ScopedEnvVar search_url("DEEPSEEK_SEARCH_BASE_URL");
+    EXPECT_TRUE(Settings::load().webSearch.apiKey.empty());
+
+    for (const char* other : {"http://chat.example/v1", "https://chat.example:9443/v1",
+                              "https://chat.example.other/v1", "invalid"})
+    {
+        setenv("DEEPSEEK_SEARCH_BASE_URL", other, 1);
+        EXPECT_TRUE(Settings::load().webSearch.apiKey.empty());
+    }
+    setenv("DEEPSEEK_SEARCH_BASE_URL", "https://CHAT.example:443/anthropic/v1/", 1);
+    EXPECT_EQ(Settings::load().webSearch.apiKey, "chat-test");
+    setenv("DEEPSEEK_SEARCH_API_KEY", "search-test", 1);
+    EXPECT_EQ(Settings::load().webSearch.apiKey, "search-test");
+}
+
+TEST_F(SettingsTest, ProjectSuppliesSeparateSearchCredentials)
+{
+    ScopedCurrentPath cwd(home_);
+    ScopedEnvVar key("PI_API_KEY", "chat-test");
+    ScopedEnvVar search_key("DEEPSEEK_SEARCH_API_KEY");
+    ScopedEnvVar search_url("DEEPSEEK_SEARCH_BASE_URL");
+    std::ofstream(".env") << "DEEPSEEK_SEARCH_API_KEY=search-test\n"
+                             "DEEPSEEK_SEARCH_BASE_URL=https://search.example/messages-api/\n";
+    const auto settings = Settings::load();
+    EXPECT_EQ(settings.webSearch.baseUrl, "https://search.example/messages-api");
+    EXPECT_EQ(settings.webSearch.apiKey, "search-test");
+    EXPECT_EQ(settings.apiKey, "chat-test");
+}
+
 TEST_F(SettingsTest, DefaultsWithNoEnv)
 {
     ScopedEnvVar api_key("PI_API_KEY");

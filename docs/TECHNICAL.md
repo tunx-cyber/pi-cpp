@@ -252,7 +252,7 @@ JSONL 格式（pi 兼容 version-3）：
 
 金额与单价配置已移除：单价随时变动且无法由客户端确定，用量只统计四项 token（`/cost` 查看）。
 
-compaction 参数（`CompactionSettings`）与 web_search 参数（`WebSearchConfig`）改用结构体默认值，没有配置文件/environment 覆盖入口；`DEEPSEEK_SEARCH_BASE_URL` 环境变量仍可覆盖 web_search 的端点。web_search 的实现是“嵌套一次 Messages 请求”：声明 `deepseek_web_search` 服务端工具并显式 `thinking: {"type": "disabled"}`（开启思考会变成深度思考搜索，一次工具调用要跑十几步 open_page/find_in_page），客户端只解析 `web_search_tool_result` 块里的 `title/url/snippet/page_age`。模型没有联网（只有 text 块）时把正文当结果返回，`web_search_tool_result_error` 的 `error_code` 作为错误上报。
+`Settings::load` 读取 `DEEPSEEK_SEARCH_BASE_URL` 和 `DEEPSEEK_SEARCH_API_KEY`，按 HTTP 同源规则决定是否允许回退到对话密钥。启动与 `/tools` 都通过 `AgentSession::load_coding_tools` 传入解析好的配置。web_search 的实现是“嵌套一次 Messages 请求”：声明 `deepseek_web_search` 服务端工具并显式 `thinking: {"type": "disabled"}`（开启思考会变成深度思考搜索，一次工具调用要跑十几步 open_page/find_in_page），客户端只解析 `web_search_tool_result` 块里的 `title/url/snippet/page_age`。模型没有联网（只有 text 块）时把正文当结果返回，`web_search_tool_result_error` 的 `error_code` 作为错误上报。
 
 ### 5.2 图片（images.cpp）
 

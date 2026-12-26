@@ -63,6 +63,8 @@ echo "hello" | ./build/picpp
 | `PI_API_KEY` | API key（最高优先级） | — |
 | `OPENAI_API_KEY` | API key（回退） | — |
 | `PI_BASE_URL` | OpenAI 兼容端点；**裸域名自动补 `/v1`**，带路径原样使用 | `https://api.deepseek.com` |
+| `DEEPSEEK_SEARCH_BASE_URL` | 搜索服务地址，客户端追加 `/messages` | `https://api.deepseek.com/anthropic/v1` |
+| `DEEPSEEK_SEARCH_API_KEY` | 搜索专用密钥 | 仅同源时可回退到对话密钥 |
 | `PI_MODEL` | 模型 id；不写则由端点 `GET /models` 决定 | 空 |
 | `PI_THINKING` | thinking 级别：`off/minimal/low/medium/high/xhigh` | `off` |
 | `PI_SESSIONS_ROOT` | 会话目录 | `~/.pi-cpp/agent/sessions` |
@@ -75,7 +77,7 @@ echo "hello" | ./build/picpp
 
 `/model` 与 `/thinking` 的切换只影响**当前会话**（记录写进会话 JSONL，`--resume` 时恢复），不再持久化到任何配置文件；想改默认值就改上面的环境变量。
 
-请求链路：key 注入传输层后，发送时放入 HTTP 头 `Authorization: Bearer <key>`；context compaction 与子 agent 通过 `getApiKey` 回调按需获取；DeepSeek `web_search` 工具会同时发 `x-api-key` 与 `Authorization` 两个头（兼容官方端点与 Anthropic 兼容代理）。若最终为空，请求直接报错提示设置上述变量。
+请求链路：key 注入传输层后，发送时放入 HTTP 头 `Authorization: Bearer <key>`；context compaction 与子 agent 通过 `getApiKey` 回调按需获取；DeepSeek `web_search` 工具会同时发 `x-api-key` 与 `Authorization` 两个头（兼容官方端点与 Anthropic 兼容代理）。搜索优先使用 `DEEPSEEK_SEARCH_API_KEY`。搜索和对话端点协议、主机、端口全部相同时可沿用对话密钥。跨来源且未配置搜索密钥时，工具会在连接前返回错误。
 
 REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /image /tools /skills /memory /cost /context /quit`。
 
@@ -94,7 +96,7 @@ REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /im
 - 输入 `/` 唤起命令菜单（实时过滤）：`↑`/`↓` 选择、`Tab` 补全、`Enter` 执行
 - 输入：`Enter`=提交，`Shift+Enter`/`Ctrl+J`/`Option+Enter`=换行（多行输入；Shift+Enter 需终端支持 CSI-u/kitty 键盘协议：iTerm2/kitty/WezTerm）
 - 流式中：`Enter`=steer（排队下一句）、`Esc`=abort、`Ctrl+C`=退出（确认）、`Ctrl+P`=切模型、`Ctrl+L`=重绘
-- 编码工具默认启用：read / bash / edit / write / grep / find / ls / web_fetch / web_search + subagent（子 agent 嵌套），`/tools` 可重新加载。web_search 走 DeepSeek Anthropic 兼容 Messages API 的联网工具（服务端声明 `deepseek_web_search`，关闭思考 = 普通联网搜索，由服务端检索并返回 `web_search_tool_result`），需 API key（`PI_API_KEY` / `OPENAI_API_KEY`）；搜索本身不计费，只算模型 token。**注意：bash 工具无人工确认审批**，agent 会自主执行 shell 命令，仅建议个人终端使用
+- 编码工具默认启用：read / bash / edit / write / grep / find / ls / web_fetch / web_search + subagent（子 agent 嵌套），`/tools` 可重新加载。web_search 走 DeepSeek Anthropic 兼容 Messages API 的联网工具（服务端声明 `deepseek_web_search`，关闭思考 = 普通联网搜索，由服务端检索并返回 `web_search_tool_result`），密钥配置见上表。**注意：bash 工具无人工确认审批**，agent 会自主执行 shell 命令，仅建议个人终端使用
 - skills：`~/.pi-cpp/skills/**/SKILL.md` 启动时加载并写入 system prompt（模型按 location 自行读取）；`/skills` 查看清单
 - 会话保存在 `~/.pi-cpp/agent/sessions/<cwd>/<ts>_<id>.jsonl`（pi 兼容 version-3 格式），重启后 `/resume` 恢复
 - 用户模板：`~/.pi-cpp/templates/<name>.md` → `/<name> 参数`（支持 `$1`/`$@`/`${@:N:L}`）

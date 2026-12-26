@@ -6,6 +6,8 @@
 #include <fstream>
 #include <map>
 
+#include "pi/net/http_client.h"
+
 namespace pi
 {
 
@@ -109,6 +111,14 @@ Settings Settings::load()
     const std::string base_url = get_env_value("PI_BASE_URL");
     if (!base_url.empty()) settings.baseUrl = base_url;
     settings.baseUrl = normalize_base_url(settings.baseUrl);
+
+    auto& search = settings.webSearch;
+    const auto search_url = get_env_value("DEEPSEEK_SEARCH_BASE_URL");
+    if (!search_url.empty()) search.baseUrl = search_url;
+    while (!search.baseUrl.empty() && search.baseUrl.back() == '/') search.baseUrl.pop_back();
+    search.apiKey = get_env_value("DEEPSEEK_SEARCH_API_KEY");
+    if (search.apiKey.empty() && net::same_http_origin(settings.baseUrl, search.baseUrl))
+        search.apiKey = settings.apiKey;
 
     settings.model = get_env_value("PI_MODEL");
     if (const auto level = thinking_level_from_string(get_env_value("PI_THINKING")))

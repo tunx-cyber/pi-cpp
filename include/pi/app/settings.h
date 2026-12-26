@@ -3,6 +3,7 @@
 #include <string>
 
 #include "pi/ai/types.h"
+#include "pi/tools/web_search_config.h"
 
 namespace pi
 {
@@ -21,6 +22,7 @@ struct Settings
     std::string baseUrl = "https://api.deepseek.com";
     /** `PI_MODEL`；空表示"未指定"，由端点 `GET /models` 决定。 */
     std::string model;
+    WebSearchConfig webSearch;
     /** `PI_THINKING`（off/minimal/low/medium/high/xhigh）。 */
     ThinkingLevel thinking = ThinkingLevel::Off;
     /** `PI_SESSIONS_ROOT`。 */

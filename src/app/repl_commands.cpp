@@ -4,7 +4,6 @@
 #include <sstream>
 
 #include "pi/ai/model_registry.h"
-#include "pi/app/commands.h"
 #include "pi/app/images.h"
 #include "pi/app/repl.h"
 #include "pi/app/selection.h"
@@ -449,7 +448,7 @@ void Repl::handle_command(const std::string& line)
     }
     if (name == "tools")
     {
-        session_.set_tools(make_coding_tools(cwd_, session_.api_key()));
+        session_.load_coding_tools();
         std::cout << "已启用编码工具：read/bash/edit/write/grep/find/ls/web_fetch/web_search"
                   << std::endl;
         return;

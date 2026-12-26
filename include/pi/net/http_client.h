@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace pi::net
 {
@@ -46,6 +47,9 @@ class HttpClient
     virtual ~HttpClient() = default;
     virtual HttpResponse request(const HttpRequest& request) = 0;
 };
+
+/** 按协议、主机和有效端口比较。任一 URL 解析失败时返回 false。 */
+bool same_http_origin(std::string_view lhs, std::string_view rhs);
 
 /** HTTP/1.1 over TCP or TLS. Transport failures throw std::runtime_error. */
 std::unique_ptr<HttpClient> make_http_client(std::shared_ptr<std::atomic<bool>> abort = {});

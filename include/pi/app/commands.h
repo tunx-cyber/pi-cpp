@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "pi/agent/types.h"
+#include "pi/tools/web_search_config.h"
 
 namespace pi
 {
@@ -26,17 +27,8 @@ struct WebSearchResult
     std::string error;  // 失败信息；成功时为空
 };
 
-/** web_search 的可配置参数（代码默认值；目前没有 env/配置文件覆盖）。 */
-struct WebSearchConfig
-{
-    std::string baseUrl = "https://api.deepseek.com/anthropic/v1";
-    std::string model = "deepseek-flash";  // 联网工具要求 deepseek-flash（见 web_tools 指南）
-    int maxTokens = 512;                   // 只取搜索结果块，回答正文会丢弃
-    int maxResults = 8;
-};
-
 /** 编码工具（read/bash/edit/write/grep/find/ls/web_fetch/web_search），供 agent 使用。 */
-std::vector<AgentTool> make_coding_tools(const std::string& cwd, const std::string& apiKey = "",
+std::vector<AgentTool> make_coding_tools(const std::string& cwd,
                                          const WebSearchConfig& searchConfig = {});
 
 /** 构造联网工具请求体（声明 deepseek_web_search 服务端工具，关闭思考 = 普通联网搜索）。 */

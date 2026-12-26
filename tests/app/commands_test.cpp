@@ -212,13 +212,29 @@ TEST(CodingToolsTest, WebFetchLiveInternet)
     EXPECT_NE(text.find("Example Domain"), std::string::npos);
 }
 
-TEST(CodingToolsTest, WebSearchSendsAuthenticatedJsonAndPreservesServerErrors)
+TEST(CodingToolsTest, MissingSearchKeyStopsBeforeConnecting)
 {
-    pi_test::ScopedEnvVar clear_override("DEEPSEEK_SEARCH_BASE_URL");
     pi_test::FakeHttpServer server;
     WebSearchConfig config;
     config.baseUrl = server.base_url();
-    const auto tools = make_coding_tools(".", "test-key", config);
+    const auto tools = make_coding_tools(".", config);
+    const auto search = std::find_if(tools.begin(), tools.end(), [](const AgentTool& tool)
+                                     { return tool.name == "web_search"; });
+    ASSERT_NE(search, tools.end());
+    const auto result = run_tool(*search, Json{{"query", "hello"}});
+    ASSERT_FALSE(result.content.empty());
+    EXPECT_NE(result.content.front().text.find("DEEPSEEK_SEARCH_API_KEY"), std::string::npos);
+    EXPECT_TRUE(server.requests().empty());
+}
+
+TEST(CodingToolsTest, WebSearchSendsAuthenticatedJsonAndPreservesServerErrors)
+{
+    pi_test::ScopedEnvVar unrelated("DEEPSEEK_SEARCH_BASE_URL", "http://127.0.0.1:1");
+    pi_test::FakeHttpServer server;
+    WebSearchConfig config;
+    config.baseUrl = server.base_url();
+    config.apiKey = "test-key";
+    const auto tools = make_coding_tools(".", config);
     const auto search = std::find_if(tools.begin(), tools.end(), [](const AgentTool& tool)
                                      { return tool.name == "web_search"; });
     ASSERT_NE(search, tools.end());

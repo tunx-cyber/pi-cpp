@@ -7,7 +7,6 @@
 
 #include <cerrno>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 
 #include <algorithm>
@@ -215,32 +214,27 @@ std::string hostname_of(const std::string& url)
  * 服务端工具（见 web_tools 指南），由服务端完成检索，客户端只解析 web_search_tool_result 块。
  * 请求失败时通过 WebSearchResult::error 返回原因。
  */
-WebSearchResult deepseek_web_search(const std::string& query, const std::string& apiKey,
+WebSearchResult deepseek_web_search(const std::string& query,
                                     const std::shared_ptr<std::atomic<bool>>& signal,
                                     const WebSearchConfig& config)
 {
     WebSearchResult result;
-    if (apiKey.empty())
+    if (config.apiKey.empty())
     {
         result.error =
-            "Missing API key. Set PI_API_KEY (or OPENAI_API_KEY) before using web_search.";
+            "Missing search API key. Set DEEPSEEK_SEARCH_API_KEY before using web_search.";
         return result;
     }
 
-    std::string base_url = config.baseUrl;
-    if (const char* env = std::getenv("DEEPSEEK_SEARCH_BASE_URL"); env && *env)
-    {
-        base_url = env;
-    }
     try
     {
         net::HttpRequest req;
         req.method = "POST";
-        req.url = base_url + "/messages";
+        req.url = config.baseUrl + "/messages";
         req.body = build_web_search_request(query, config).dump();
         // 兼容 DeepSeek 官方端点及使用 Bearer 鉴权的代理。
-        req.headers = {{"x-api-key", apiKey},
-                       {"authorization", "Bearer " + apiKey},
+        req.headers = {{"x-api-key", config.apiKey},
+                       {"authorization", "Bearer " + config.apiKey},
                        {"anthropic-version", kWebSearchApiVersion},
                        {"content-type", "application/json"},
                        {"accept", "application/json"}};
@@ -425,7 +419,7 @@ std::string format_search_output(const WebSearchResult& result)
     return out;
 }
 
-std::vector<AgentTool> make_coding_tools(const std::string& cwd, const std::string& apiKey,
+std::vector<AgentTool> make_coding_tools(const std::string& cwd,
                                          const WebSearchConfig& searchConfig)
 {
     const std::string workspace = detect_workspace_root(cwd);
@@ -889,8 +883,8 @@ std::vector<AgentTool> make_coding_tools(const std::string& cwd, const std::stri
              {"properties",
               Json{{"query", Json{{"type", "string"}, {"description", "The search query."}}}}},
              {"required", Json::array({"query"})}},
-        [apiKey, searchConfig](const Json& args,
-                               const std::shared_ptr<std::atomic<bool>>& signal) -> ToolResult
+        [searchConfig](const Json& args,
+                       const std::shared_ptr<std::atomic<bool>>& signal) -> ToolResult
         {
             ToolResult result;
             const std::string query = args.value("query", "");
@@ -901,7 +895,7 @@ std::vector<AgentTool> make_coding_tools(const std::string& cwd, const std::stri
                 result.content.back().text = "[web_search error] query must be a non-empty string";
                 return result;
             }
-            const auto search = deepseek_web_search(query, apiKey, signal, searchConfig);
+            const auto search = deepseek_web_search(query, signal, searchConfig);
             result.content.push_back(ContentBlock{});
             result.content.back().type = BlockType::Text;
             if (!search.error.empty())

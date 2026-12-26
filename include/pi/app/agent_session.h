@@ -38,6 +38,7 @@ class AgentSession
     void steer(AgentMessage message);
     void abort();
 
+    void load_coding_tools();
     void set_tools(std::vector<AgentTool> tools);
     /** 切换模型（只影响本次会话，切换记录写进会话 JSONL）。注册表里没有的 id（如
      *  /models 返回的远端模型）按自定义模型接入。 */
@@ -70,8 +71,6 @@ class AgentSession
     Usage all_time_usage() const;
     /** 最近一次 LLM 调用的用量（含工具循环中的中间调用）。 */
     Usage last_turn_usage() const;
-    /** 当前已解析的 API key（可能为空）。 */
-    const std::string& api_key() const { return settings_.apiKey; }
     /** OpenAI 兼容端点（/models 与 chat/completions 共用）。 */
     const std::string& base_url() const { return settings_.baseUrl; }
 
