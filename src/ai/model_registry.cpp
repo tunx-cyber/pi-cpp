@@ -242,7 +242,8 @@ RemoteModelList parse_model_list_response(long statusCode, const std::string& bo
 }
 
 RemoteModelList list_remote_models(const std::string& baseUrl, const std::string& apiKey,
-                                   std::chrono::milliseconds timeout)
+                                   std::chrono::milliseconds timeout,
+                                   std::shared_ptr<std::atomic<bool>> abort)
 {
     RemoteModelList result;
     if (baseUrl.empty())
@@ -258,7 +259,7 @@ RemoteModelList list_remote_models(const std::string& baseUrl, const std::string
         options.base_url = baseUrl;
         options.timeout = timeout;
         options.max_retries = 0;  // 列表是交互命令，失败快速返回而不是重试拖慢 UI
-        openai::OpenAIClient client(std::move(options), net::make_http_client());
+        openai::OpenAIClient client(std::move(options), net::make_http_client(std::move(abort)));
 
         const auto response = client.perform_request("GET", "/models", "", {});
         return parse_model_list_response(response.status_code, response.body);

@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdint>
 
+#include <atomic>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -55,14 +57,16 @@ struct RemoteModelList
     std::string error;
 };
 
+inline constexpr std::chrono::milliseconds kModelListTimeout{10000};
+
 /**
  * 调用 OpenAI 兼容端点的 `GET {baseUrl}/models` 列出模型。
  * 不抛异常：失败时 models 为空、error 为说明（HTTP 错误/网络错误/响应格式不符）。
  * apiKey 为空时不发送 Authorization 头（兼容无需鉴权的本地端点）。
  */
-RemoteModelList list_remote_models(
-    const std::string& baseUrl, const std::string& apiKey,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(10000));
+RemoteModelList list_remote_models(const std::string& baseUrl, const std::string& apiKey,
+                                   std::chrono::milliseconds timeout = kModelListTimeout,
+                                   std::shared_ptr<std::atomic<bool>> abort = {});
 
 /**
  * 解析 GET /models 的响应（独立出来便于单测）。
