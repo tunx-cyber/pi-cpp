@@ -114,10 +114,6 @@ void Repl::handle_agent_event(const AgentEvent& event)
                             "\r\n" + styled(theme_, theme_.dim, "[aborted]") + "\n", "", ""});
         }
     }
-    if (event.type == AgentEvent::Type::AgentEnd)
-    {
-        enqueue(UiEvent{UiEvent::Type::RunEnd, "", "", ""});
-    }
 }
 
 bool ReplEventQueue::push(Event event)
@@ -170,6 +166,10 @@ void Repl::drain_events()
                 {
                     std::cout << "[error] " << error.what() << std::endl;
                 }
+                break;
+            case UiEvent::Type::ImageLoaded:
+                prompt_run_ = true;
+                print_delta(event.text);
                 break;
             case UiEvent::Type::Delta:
                 print_delta(event.text);

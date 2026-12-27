@@ -37,7 +37,7 @@ python3 docs/tutorial/lab.py ./build/learn/picpp --repl --history
 
 内存中的对象随进程结束而消失。把对象转换成可写入文件的形式叫**序列化**，从文件还原对象叫**反序列化**。JSONL 每一行都是一个独立的 JSON 值。消息正文里的换行会转义为 `\n`，不会拆成两条记录。
 
-1. [JsonlSessionRepo](../../src/harness/jsonl_repo.cpp) 按工作目录归类会话。默认在 `~/.pi-cpp/agent/sessions` 下，目录名经过编码。例如 `/home/me/demo` 对应 `--home-me-demo--`，文件名含时间和会话 ID。`/sessions` 逐行扫描所需的元数据和预览，避免把每份历史的图片和正文都保留为消息对象。
+1. [JsonlSessionRepo](../../src/harness/jsonl_repo.cpp) 按工作目录归类会话。默认在 `~/.pi-cpp/agent/sessions` 下，目录名经过编码。例如 `/home/me/demo` 对应 `--home-me-demo--`，文件名含时间和会话 ID。`/sessions` 逐行扫描元数据和预览。`/resume` 先只读各个会话的文件头来选择文件，再逐行解析选中的 JSONL，避免把整份文件的原文和消息对象同时保存在内存里。
 2. [session_codec.cpp](../../src/harness/session_codec.cpp) 规定字段和内部对象的转换。文件头含 `type`、数值 `version`（当前为 3）、`id`、`timestamp` 和 `cwd`。工具结果额外存 `toolCallId`、`toolName` 和 `isError` 等字段。
 3. [AgentHarness](../../src/harness/agent_harness.cpp) 订阅 `MessageEnd` 来保存消息。因此屏幕逐段输出一整句，落盘的是完成的消息。模型、思考级别等变化也能单独追加。
 4. [append_child](../../src/harness/session.cpp) 在同一把锁内分配条目 ID、关联当前末端、追加文件并更新内存索引。文件操作委托给 [FileSystem](../../src/harness/env.cpp)。这个锁协调同一存储对象的线程。多个独立进程同时写同一份文件时不能靠它互斥。
@@ -60,7 +60,7 @@ C  parent=A      另一份回答
 
 若当前叶子是 C，`get_path_to_root` 从 C 反向跟到 A，再反转得到 A、C。B 也在文件中，却不属于这条分支。日常追加时以当前叶子为父节点，通常看到一条直线。这个例子用来理解数据结构。
 
-`Session::build_context` 沿当前分支恢复生效的模型、思考设置和工具名称，收集要恢复的消息。`AgentHarness::reload` 先恢复构造时的默认值，再应用读到的状态，避免把另一个会话的设置带过来。启动代码随后还会装配内置工具。
+`Session::build_context` 先收集当前分支的条目下标，按顺序恢复模型、思考设置和工具名称，再复制需要保留的消息。`AgentHarness::reload` 先恢复构造时的默认值，再应用读到的状态，避免把另一个会话的设置带过来。启动代码随后还会装配内置工具。
 
 最后对照 [format_conversation](../../src/app/conversation_format.cpp)。它把恢复后的消息变成带角色标签的回放文本。`...(truncated)` 表示显示时截短了某段文字，仅凭这行提示无法判断磁盘记录是否完整。
 
@@ -87,7 +87,7 @@ C  parent=A      另一份回答
 
 ## 还有哪些东西会影响发出的内容
 
-**图片**　[images.cpp](../../src/app/images.cpp) 以二进制模式读入，先检查输入文件大小（最多 5 MiB）和像素数（最多 `16 × 1024 × 1024`）。`stb` 把图片解码为 RGBA，红、绿、蓝、透明度各占一个字节。1000 × 1000 像素光是这块像素数组就约占 400 万字节。长边超过 2000 像素时等比例缩小，再编码为 PNG。`ScopeExit` 负责调用对应的 C 库释放函数。
+**图片**　`/image <路径>` 在后台处理本地普通文件，Esc 可以取消请求。若取消时仍在解码，工作线程在处理完这张图片后检查取消标记，跳过发送。[images.cpp](../../src/app/images.cpp) 以二进制模式读入，先检查输入文件大小（最多 5 MiB）和像素数（最多 `16 × 1024 × 1024`）。`stb` 把图片解码为 RGBA，红、绿、蓝、透明度各占一个字节。1000 × 1000 像素光是这块像素数组就约占 400 万字节。长边超过 2000 像素时等比例缩小，再编码为 PNG。`ScopeExit` 负责调用对应的 C 库释放函数。
 
 Base64 每 3 个原始字节拆成 4 组 6 位值，映射为可打印字符，尾部按需补 `=`，体积通常增加约三分之一。它让二进制内容可以放进 JSON 字符串，任何拿到数据的人都能解码。模型支持视觉时，请求转换层可以构造 `data:image/png;base64,...`。不支持时转换为占位文本。
 

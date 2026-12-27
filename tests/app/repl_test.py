@@ -2,6 +2,7 @@
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import base64
 import fcntl
 import json
 import os
@@ -48,6 +49,24 @@ class Endpoint(BaseHTTPRequestHandler):
         if last["content"] == "startup-test":
             delta = {"content": "used-" + request["model"]}
             self.reply(sse_frame(delta, "stop") + b"data: [DONE]\n\n", "text/event-stream")
+            return
+        if request["model"] == "vision-model":
+            parts = last["content"]
+            if (not isinstance(parts, list) or parts[-1]["type"] != "image_url" or
+                    not parts[-1]["image_url"]["url"].startswith("data:image/png;base64,iVBOR")):
+                self.send_error(400, "Expected a PNG image")
+                return
+            if sum(message["role"] == "user" for message in request["messages"]) == 1:
+                body = b"".join(sse_frame({"content": f"<{i:02}>"}) for i in range(100))
+                self.reply(body + sse_frame({}, "stop") + b"data: [DONE]\n\n", "text/event-stream")
+                return
+            # Keep the second response open while the user edits a draft and cancels.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(sse_frame({"content": "image-start"}))
+            self.wfile.flush()
+            self.server.continue_image.wait(8)
             return
         if request["model"] != "model-second":
             self.send_error(400, "Wrong model")
@@ -154,6 +173,28 @@ def check_interaction(expect, resize, server):
     expect(row_at(10) + "中")
 
 
+def check_images(expect, resize, server):
+    expect("pi> ")
+    expect("用法：/image <路径>", b"/image\r")
+    expect("无法加载图片：note.txt", b"/image note.txt\r")
+    expect("[model=vision-model]")
+    expect("无法加载图片：pipe", b"/image pipe\r")
+    expect("[model=vision-model]")
+    expect("已加载图片", b"/image   one pixel.png\r")
+    for i in range(100):
+        expect(f"<{i:02}>")
+    expect("[model=vision-model]")
+    expect("上下文估算：1,300 tokens（2 条消息）", b"/context\r")
+    try:
+        expect("image-start", b"/image one pixel.png\r")
+        expect("pi> draft", b"draft")
+        expect("[aborted]", b"\x1b")
+        expect("[model=vision-model]")
+        expect("pi> draft")
+    finally:
+        server.continue_image.set()
+
+
 def check_discovery(expect, resize, server):
     # The server cannot reply until the input and command loop are responsive.
     expect("pi> ")
@@ -226,6 +267,12 @@ def test_startup(client, directory, server):
 
     run_repl(client, directory, server, check_interaction, "model-first")
     assert server.model_requests == 2  # Two explicit /model invocations only.
+
+    (directory / "one pixel.png").write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+    os.mkfifo(directory / "pipe")
+    server.continue_image = threading.Event()
+    run_repl(client, directory, server, check_images, "vision-model")
 
     server.model_data = b'{"data":[{"id":"non-chat-asr"},{"id":"model-first"},{"id":"model-second"}]}'
     for check in (check_discovery, check_shared_request, check_override):

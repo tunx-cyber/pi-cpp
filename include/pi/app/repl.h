@@ -65,7 +65,7 @@ class Repl
     void insert_at_cursor(const std::string& text);
     void erase_char_before_cursor();
     void handle_command(const std::string& line);
-    void start_run(const std::string& line);
+    void start_run(const std::string& line, std::string image_path = {});
     /** 在 worker 线程执行手动压缩（不阻塞 UI；Esc 可取消）。 */
     void start_compact();
 
@@ -149,7 +149,7 @@ class Repl
     std::string line_buffer_;
     size_t cursor_ = 0;
     bool streaming_ = false;
-    bool prompt_run_ = false;  // 当前 worker 是 prompt 轮次（false = 压缩）
+    bool prompt_run_ = false;  // 图片准备和手动压缩期间保留草稿，不入队
     bool raw_mode_ = false;
     bool quit_requested_ = false;
     struct termios original_termios_;  // 进入 raw mode 前的终端设置，退出时完整恢复
@@ -189,6 +189,7 @@ class Repl
     UniqueFd event_write_;
     std::thread worker_;
     std::function<void()> unsubscribe_;  // 事件订阅句柄（析构时退订，避免悬空回调）
+    std::atomic<bool> abort_requested_{false};  // 覆盖图片加载至 Agent 创建取消信号之间的窗口
     std::atomic<bool> run_finished_{true};  // worker 收尾标志（退出路径用于提示用户）
 
     // 内存峰值监控（状态栏 /memory 命令共用）

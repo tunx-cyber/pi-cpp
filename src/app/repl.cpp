@@ -10,7 +10,9 @@
 #include <iostream>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
+#include "pi/app/images.h"
 #include "pi/app/terminal_input.h"
 #include "pi/util/scope_exit.h"
 
@@ -39,15 +41,19 @@ Repl::Repl(AgentSession& session, std::string cwd, Theme theme, bool show_histor
 
     // 单一订阅（构造时注册一次，避免每次 run 累积订阅导致事件重复处理）
     unsubscribe_ = session_.subscribe(
-        [this](const AgentEvent& event, const std::shared_ptr<std::atomic<bool>>&)
-        { handle_agent_event(event); });
+        [this](const AgentEvent& event, const std::shared_ptr<std::atomic<bool>>& signal)
+        {
+            if (event.type == AgentEvent::Type::AgentStart && abort_requested_.load() && signal)
+                signal->store(true);
+            handle_agent_event(event);
+        });
 }
 
 Repl::~Repl()
 {
+    request_abort();
     model_abort_->store(true);
     if (model_worker_.joinable()) model_worker_.join();
-    session_.abort();
     if (unsubscribe_) unsubscribe_();
     PosixShell::kill_all_children();
     if (worker_.joinable()) worker_.join();
@@ -114,7 +120,7 @@ int Repl::run()
         }
     }
 
-    session_.abort();
+    request_abort();
     PosixShell::kill_all_children();
     // 先恢复终端再 join：worker 可能还在等长任务工具收尾（尽管工具已响应 abort）。
     // 终端回到 cooked 模式后，此后的 Ctrl+C 会以 SIGINT 直接终止进程，
@@ -180,6 +186,8 @@ void Repl::handle_input()
         switch (key.type)
         {
             case KeyEvent::Type::Esc:
+                std::cout << "\r\n(aborting...)" << std::endl;
+                delta_col_ = 0;
                 request_abort();
                 return;
             case KeyEvent::Type::Enter:  // steer：把已输入的行入队（压缩期间忽略）
@@ -200,7 +208,7 @@ void Repl::handle_input()
                     if (next_key.type == KeyEvent::Type::CtrlC)
                     {
                         quit_requested_ = true;
-                        session_.abort();
+                        request_abort();
                     }
                     else
                     {
@@ -396,32 +404,54 @@ void Repl::submit_line()
 
 void Repl::request_abort()
 {
-    std::cout << "\r\n(aborting...)" << std::endl;
-    delta_col_ = 0;
+    abort_requested_.store(true);
     session_.abort();
 }
 
-void Repl::start_run(const std::string& line)
+void Repl::start_run(const std::string& line, std::string image_path)
 {
     if (!require_model()) return;
     streaming_ = true;
-    prompt_run_ = true;
+    prompt_run_ = image_path.empty();
+    abort_requested_.store(false);
     run_finished_.store(false);
 
     worker_ = std::thread(
-        [this, line]
+        [this, line, image_path = std::move(image_path)]
         {
             try
             {
-                session_.prompt(line);
+                if (image_path.empty())
+                {
+                    session_.prompt(line);
+                }
+                else
+                {
+                    auto image = load_image_as_block(image_path);
+                    if (abort_requested_.load())
+                        enqueue({UiEvent::Type::Delta, "[aborted]\n", "", ""});
+                    else if (!image)
+                        enqueue(
+                            {UiEvent::Type::Delta, "无法加载图片：" + image_path + "\n", "", ""});
+                    else
+                    {
+                        enqueue({UiEvent::Type::ImageLoaded,
+                                 "已加载图片（" + std::to_string(image->data.size() / 1024) +
+                                     " KB base64）\n",
+                                 "", ""});
+                        std::vector<ContentBlock> images;
+                        images.push_back(std::move(*image));
+                        session_.prompt(line, std::move(images));
+                    }
+                }
             }
             catch (const std::exception& e)
             {
-                enqueue(UiEvent{UiEvent::Type::Delta, "[error] " + std::string(e.what()) + "\n", "",
-                                ""});
-                enqueue(UiEvent{UiEvent::Type::RunEnd, "", "", ""});
+                enqueue({UiEvent::Type::Delta, "[error] " + std::string(e.what()) + "\n", "", ""});
             }
+            // 读取失败或在准备阶段取消时不会收到 AgentEnd，由 worker 统一收尾。
             run_finished_.store(true);
+            enqueue({UiEvent::Type::RunEnd, "", "", ""});
         });
 }
 

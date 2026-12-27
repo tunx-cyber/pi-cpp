@@ -1,6 +1,7 @@
 #include "pi/app/images.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <vector>
 
@@ -54,6 +55,9 @@ constexpr int64_t kMaxInputPixels = 16LL * 1024 * 1024;
 
 std::optional<ContentBlock> load_image_as_block(const std::string& filePath)
 {
+    // 打开 FIFO 可能一直等写端，连退出时的 worker.join() 也会被卡住。
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(filePath, error)) return std::nullopt;
     std::ifstream file(filePath, std::ios::binary | std::ios::ate);
     if (!file) return std::nullopt;
     const std::streamsize size = file.tellg();

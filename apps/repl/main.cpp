@@ -6,6 +6,7 @@
 
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pi/app/agent_session.h"
@@ -140,17 +141,17 @@ int run_app(int argc, char** argv)
         std::vector<pi::ContentBlock> image_blocks;
         for (const auto& path : image_paths)
         {
-            const auto block = pi::load_image_as_block(path);
+            auto block = pi::load_image_as_block(path);
             if (block)
             {
-                image_blocks.push_back(*block);
+                image_blocks.push_back(std::move(*block));
             }
             else
             {
                 std::cerr << "无法加载图片：" << path << std::endl;
             }
         }
-        session.prompt(prompt, image_blocks);
+        session.prompt(prompt, std::move(image_blocks));
         // 管道模式退出前清理 bash 工具遗留的子进程（进程组）
         pi::PosixShell::kill_all_children();
         return 0;

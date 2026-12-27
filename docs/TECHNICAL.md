@@ -313,7 +313,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 | 线程 | 运行 | 阻塞点 |
 |---|---|---|
 | UI（主线程） | REPL poll 循环 | `poll(stdin, event_pipe)`，从不阻塞 agent 工作 |
-| Run 线程 R1（REPL 每次 prompt 新建） | `Agent::prompt` → `run_agent_loop` | transport 内 HTTP、工具 join |
+| Run 线程 R1（REPL 每次 prompt 新建） | `/image` 先加载并编码普通文件，随后与文本共用 `AgentSession::prompt` → `run_agent_loop` | 图片处理、transport 内 HTTP、工具 join |
 | 工具线程 T1..Tn（每批次，上限 8） | `AgentTool::execute` | 工具工作、子 agent |
 | 子 agent | 父工具线程内联（不跳线程） | 自身 HTTP |
 

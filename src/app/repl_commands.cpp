@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "pi/ai/model_registry.h"
-#include "pi/app/images.h"
 #include "pi/app/repl.h"
 #include "pi/app/selection.h"
 #include "pi/app/terminal_input.h"
@@ -30,7 +29,7 @@ const std::vector<CommandEntry>& builtin_command_entries()
         {"new", "新会话"},
         {"resume", "恢复会话（/resume 最近；/resume <序号|id> 指定）"},
         {"sessions", "列出历史会话（序号/时间/预览/消息数）"},
-        {"image", "图片输入"},
+        {"image", "图片输入（/image <路径>）"},
         {"tools", "重新加载编码工具（启动时已默认启用）"},
         {"skills", "列出 skills"},
         {"memory", "显示 picpp 进程当前及峰值内存"},
@@ -422,18 +421,11 @@ void Repl::handle_command(const std::string& line)
     }
     if (name == "image")
     {
-        if (!require_model()) return;
-        const std::string path = line.substr(space + 1);
-        const auto block = load_image_as_block(path);
-        if (block)
-        {
-            std::cout << "已加载图片（" << block->data.size() / 1024 << " KB base64）" << std::endl;
-            session_.prompt("", {*block});
-        }
+        const auto start = line.find_first_not_of(" \t", space);
+        if (start == std::string::npos)
+            std::cout << "用法：/image <路径>" << std::endl;
         else
-        {
-            std::cout << "无法加载图片：" << path << std::endl;
-        }
+            start_run("", line.substr(start));
         return;
     }
     if (name == "tools")

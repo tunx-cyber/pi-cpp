@@ -36,7 +36,7 @@ class AgentSession
     /** 当前会话 id（空串表示尚未创建会话）。 */
     std::string current_session_id() const;
 
-    void prompt(const std::string& text, const std::vector<ContentBlock>& images = {});
+    void prompt(const std::string& text, std::vector<ContentBlock> images = {});
     void steer(AgentMessage message);
     void abort();
 

@@ -18,6 +18,7 @@ class ReplEventQueue
         enum class Type
         {
             Delta,
+            ImageLoaded,
             RunEnd,
             ToolStart,
             ToolEnd,

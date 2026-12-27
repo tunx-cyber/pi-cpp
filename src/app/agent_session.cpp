@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 #include "pi/agent/subagent_tool.h"
 #include "pi/ai/model_registry.h"
@@ -249,7 +250,7 @@ bool AgentSession::resume_by_index(int index, std::string* errorOut)
     return open_and_load(sessions.value[index], errorOut);
 }
 
-void AgentSession::prompt(const std::string& text, const std::vector<ContentBlock>& images)
+void AgentSession::prompt(const std::string& text, std::vector<ContentBlock> images)
 {
     // 每轮开始清零"最近一次"用量：abort/失败后 UI 不应重复打印上一轮的 token 数。
     {
@@ -261,13 +262,9 @@ void AgentSession::prompt(const std::string& text, const std::vector<ContentBloc
         harness_.prompt(text);
         return;
     }
-    Message user;
-    user.role = Role::User;
-    ContentBlock text_block;
-    text_block.type = BlockType::Text;
-    text_block.text = text;
-    user.content.push_back(std::move(text_block));
-    for (const auto& image : images) user.content.push_back(image);
+    Message user = Message::user(text);
+    user.content.reserve(1 + images.size());
+    for (auto& image : images) user.content.push_back(std::move(image));
     std::vector<AgentMessage> messages;
     messages.push_back(std::move(user));
     harness_.prompt_messages(messages);
