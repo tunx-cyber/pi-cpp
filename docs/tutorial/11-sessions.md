@@ -62,7 +62,7 @@ C  parent=A      另一份回答
 
 `Session::build_context` 先收集当前分支的条目下标，按顺序恢复模型、思考设置和工具名称，再复制需要保留的消息。`AgentHarness::reload` 先恢复构造时的默认值，再应用读到的状态，避免把另一个会话的设置带过来。启动代码随后还会装配内置工具。
 
-最后对照 [format_conversation](../../src/app/conversation_format.cpp)。它把恢复后的消息变成带角色标签的回放文本。`...(truncated)` 表示显示时截短了某段文字，仅凭这行提示无法判断磁盘记录是否完整。
+最后对照 [write_conversation](../../src/app/conversation_format.cpp)。它逐条给消息加上角色标签，直接写入终端。用户和助手的正文每条最多显示 2000 字节，遇到跨越边界的 UTF-8 字符会退回该字符开头。`...(truncated)` 表示显示时截短了某段文字，仅凭这行提示无法判断磁盘记录是否完整。
 
 ## 为什么长对话需要摘要
 

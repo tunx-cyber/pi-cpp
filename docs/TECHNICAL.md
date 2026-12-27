@@ -209,11 +209,11 @@ JSONL 格式（pi 兼容 version-3）：
 
 - `JsonlSessionStorage`：append-only；`current_leaf_id_` 始终指向最后一条（线性历史）；`get_path_to_root` 沿 parentId 回溯（父链不存在报 invalid_session）；条目 id 为 uuidv7 前 8 位（冲突重试，uuidv7 内部状态串行化）。
 - **线程安全**：所有公开方法由内部 mutex 保护；`append_child` 在单次加锁内完成「生成 id → 挂到当前 leaf → 落盘」。run 线程（消息持久化）与 UI 线程（/model、/thinking、/tools 切换）并发追加时历史链保持线性，不会交错写坏 JSONL。
-- **尾行损坏自愈**：进程在追加中途被强杀（Ctrl+C/SIGKILL）会在文件尾留下半行 JSON。`open()` 对最后一条非空行解析失败做截断修复（写回最后一个完整行）；文件中部的损坏仍然拒绝打开。
+- `/resume` 按文件头选择会话，`open()` 逐行解析选中的 JSONL 并建立索引。只有最后一条非空记录的 JSON 解析失败时才会尝试修复，按字节截去损坏尾行并保留之前的换行格式。中间记录损坏时返回错误，原文件保持不变。
 - 目录布局：`~/.pi-cpp/agent/sessions/<--编码后cwd-->/<ts>_<id>.jsonl`，cwd 编码为 `--` + 路径去前导 `/`、`/:\` 换 `-` + `--`。
 - `/sessions` 用 `FileSystem::for_each_line` 流式扫描：只解析 header 与首个用户消息，消息条数按顶层 `type` 字段计数（不把整份会话/图片 base64 读进内存）。
 - 会话是**线性历史**：条目类型只有 message / thinking_level_change / model_change / active_tools_change / compaction；不再支持 pi 的 branch/fork/label/custom_session_info 条目（`parentId` 仍写入，便于校验链式完整）。
-- `Session::build_context` 重放：thinking_level/model（model_change 与 assistant 消息都能更新 model）/active_tools 扫描；compaction 条目存在时用摘要消息替换压缩前历史（`firstKeptEntryId` 起保留）。
+- `Session::build_context` 按当前叶子的父链收集条目下标，正序恢复模型、思考等级和工具配置。只复制当前分支上需要的消息。若有压缩记录，先输出最新摘要，再从 `firstKeptEntryId` 开始保留消息。
 
 ### 4.2 压缩
 
@@ -280,12 +280,13 @@ REPL 同时只允许一个模型列表请求。启动探测、`/model`、未缓�
 启动与 `/tools` 共用 `AgentSession::load_coding_tools`，传入启动时解析的 `WebSearchConfig`。`coding_tools.cpp` 固定九个内置工具的注册顺序。`AgentSession::set_tools` 再附加 `subagent`，通过 `getParentSettings` 读取运行时配置。
 
 - `file_tools.cpp` 和 `bash_tool.cpp` 使用 `ToolWorkspace` 解析目标路径和工作目录。普通相对路径以最近的项目根目录为起点，显式以 `..` 开头的路径以启动目录为起点。`bash` 的工作目录检查不限制命令本身的文件访问。
+- `read` 按 8 KiB 分块读取，最多返回 256 KiB 正文，默认 2000 行。达到行数或字节上限时停止，仍有内容就追加截断提示。
 - `web_tools.cpp` 实现 `web_fetch`、`web_search` 及搜索结果转换。搜索优先使用独立密钥。协议、主机和有效端口都一致时，搜索可以沿用对话密钥。跨来源且缺少搜索密钥时，工具在发起连接前返回配置提示。
 - `web_search` 向 Messages 接口声明 `deepseek_web_search` 并关闭思考。客户端提取 `web_search_tool_result` 中的来源，只有正文时退回正文，服务端工具报错时保留错误码。
 
 ### 5.2 图片（images.cpp）
 
-stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等比缩放 → stbi_write_png 编码 → base64。5MB 上限。deepseek 模型不支持图片，transport 层自动降级为占位文本（见 2.5）。
+交互式 `/image` 与普通对话共用工作线程。输入必须是普通文件，最大 5 MiB、最多 `16 × 1024 × 1024` 像素。stb_image 解码为 RGBA，长边超过 2000 像素时等比缩放，再转为 PNG 并编码成 base64。发送前检查取消标记。非视觉模型会收到占位文本。
 
 ### 5.3 REPL
 
@@ -302,7 +303,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 - **Ctrl+C 退出路径**：abort → kill 子进程组 → **先恢复终端再 join worker**。worker 尚未收尾时提示「等待运行中的任务结束，Ctrl+C 可立即退出」——终端已回到 cooked 模式，此后的 Ctrl+C 以 SIGINT 直接终止进程，不会被卡在 raw mode（raw mode 下 ISIG 关闭，Ctrl+C 是死键）。
 - 空闲快捷键：Ctrl+P=循环切换模型（优先端点 `GET /models` 列表，失败回退内置表）、Ctrl+C=退出。
 - 状态栏：`[model=..] [thinking=..] [mem <驻留内存> peak=..]`；模型未确定时显示 `[model=未选择]`，此时普通输入会被拦下并提示用 `/model` 选择（避免向端点发送空 model）。单价无法确定，状态栏不显示金额；token 用量用 `/cost` 按需查看。内存指标针对实际运行的 `picpp` 进程；Linux 读取 `/proc/self/status` 的 `VmRSS`；macOS 用 `task_vm_info` 的 `phys_footprint`（与「活动监视器」同口径，含压缩页）。
-- 启动默认**新会话**（每次启动一个 JSONL 文件）；`--resume [id]` 或 `/resume` 恢复后回放完整对话（用户/助手文本、工具调用与工具结果，单条展示上限约 2000 字符）。
+- 启动默认**新会话**（每次启动一个 JSONL 文件）；`--resume [id]` 或 `/resume` 恢复后逐条回放对话，单条用户和助手正文最多展示 2000 字节，工具结果最多 500 字节。
 - 主题：`theme` 结构体集中在 `include/pi/app/theme.h`（提示符/用户/工具/错误/次要信息），目前内置 default 与 mono，用 `PI_THEME` 选择（预留自定义扩展）。
 - `/thinking` 与 `/model` 一致：无参数打开 ↑/↓ 选择器（off/minimal/low/medium/high/xhigh），Enter 确认、Esc 取消；`/thinking <级别>` 直接设置。不做模型能力校验，真实请求报错时终端提示“可能是模型不支持该 thinking 级别”。
 - 内置命令有 /help /model /thinking /compact /clear /new /resume /sessions /image /tools /skills /memory /cost /context /quit。用户模板从 `~/.pi-cpp/templates/<name>.md` 加载，通过 `/<name> 参数` 调用。`/context` 用 `estimate_context_tokens` 显示上下文估算与模型上限占用，计算示例见 [教程第 11 章](tutorial/11-sessions.md)。`/cost` 显示当前会话、最近一次调用与进程累计的 input/output/cacheRead/cacheWrite/total 五项 token 数，不换算金额。`/clear` 新建会话文件，旧历史仍可恢复。两种模式都在启动时装配编码工具，`/tools` 仅重新加载。skills 在 AgentHarness 构造时注入 system prompt。

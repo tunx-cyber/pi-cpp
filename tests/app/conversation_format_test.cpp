@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <sstream>
+
 #include "pi/ai/types.h"
 
 namespace pi
@@ -61,6 +63,25 @@ TEST(ConversationFormatTest, TruncatesHugeMessages)
     const auto text = format_conversation({user_message(huge)}, make_mono_theme());
     EXPECT_NE(text.find("...(truncated)"), std::string::npos);
     EXPECT_LT(text.size(), huge.size());
+}
+
+TEST(ConversationFormatTest, StreamsPreviewsAcrossBlocksWithoutSplittingUtf8)
+{
+    const std::string prefix(kConversationMaxChars - 1, 'a');
+    auto message = user_message(prefix);
+    ContentBlock tail;
+    tail.type = BlockType::Text;
+    tail.text = "中文";
+    message.content.push_back(tail);
+    auto image = user_message("");
+    image.content[0].type = BlockType::Image;
+    image.content[0].data = "not displayed";
+    std::ostringstream out;
+    write_conversation(out, {message, image}, make_mono_theme());
+    EXPECT_EQ(out.str(), "[you]\n" + prefix + "\n...(truncated)\n\n[you]\n(图片)\n\n");
+
+    message.content[1].text = "z";
+    EXPECT_EQ(format_conversation({message}, make_mono_theme()), "[you]\n" + prefix + "z\n\n");
 }
 
 TEST(ConversationFormatTest, ColoredThemeWrapsRoleLabels)

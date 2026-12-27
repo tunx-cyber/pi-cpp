@@ -110,7 +110,7 @@ void Repl::print_status()
 
 void Repl::print_conversation()
 {
-    std::cout << format_conversation(*session_.message_snapshot(), theme_);
+    write_conversation(std::cout, *session_.message_snapshot(), theme_);
     std::cout.flush();
 }
 
