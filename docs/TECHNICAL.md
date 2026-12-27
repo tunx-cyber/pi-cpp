@@ -1,5 +1,7 @@
 # pi-cpp 技术文档
 
+第一次读这个项目，可以先跟着 [入门教程](TUTORIAL.md) 在本机跑通一次对话，再用 [源码索引](tutorial/reference.md) 查找各模块的入口。
+
 pi（TypeScript 终端 Agent）的 C++17 移植版。本文档描述代码实现的技术细节：架构、各模块设计、并发模型、wire 协议、会话格式、与 pi 的映射关系及测试策略。
 
 ## 1. 总体架构
@@ -216,7 +218,7 @@ JSONL 格式（pi 兼容 version-3）：
 
 `compaction.cpp` 估算 token、选择保留边界并收集文件操作。`compaction_summary.cpp` 格式化对话、调用模型并组装摘要与文件列表。
 
-- `estimate_tokens`：chars/4（text/thinking/toolCall 参数 JSON），图片块固定 4800；`estimate_context_tokens` 用**最近一条成功 assistant 的 usage** 作基准 + 其后消息估算（镜像 estimateContextTokens）；
+- `estimate_tokens` 累加文本、思考内容、工具名和参数 JSON 的字节数，每张图片加 4800，再将每条消息的合计值除以 4 并向上取整。单张图片约为 1200 tokens。`estimate_context_tokens` 用最近一条成功的助手消息的 usage 作基准，加上后续消息估算。没有这样的消息时逐条估算。
 - 只保留**手动** `/compact`：不再有自动压缩判定与 `compaction.enabled` 配置（旧文件中的 `enabled` 键被忽略）；`reserveTokens`（默认 16384）与 `keepRecentTokens`（默认 20000）只影响切点；
 - `find_cut_point`：从尾部累积到 `keepRecentTokens`，切点取合法边界（user/assistant 消息）；切点前若是 toolResult 等非边界则前移；切点非 user 消息时检测 split-turn（回溯最近的 user 起始）；
 - `prepare_compaction`：跳过上次压缩后的边界、继承上次的 `readFiles/modifiedFiles` details、提取历史中的 read/write/edit 工具参数（路径）；无可摘要消息（如新会话只有 model_change 等条目）时返回空 preparation，调用方报 "Nothing to compact" 而不是对空对话发起 LLM 调用；
@@ -302,7 +304,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 - 启动默认**新会话**（每次启动一个 JSONL 文件）；`--resume [id]` 或 `/resume` 恢复后回放完整对话（用户/助手文本、工具调用与工具结果，单条展示上限约 2000 字符）。
 - 主题：`theme` 结构体集中在 `include/pi/app/theme.h`（提示符/用户/工具/错误/次要信息），目前内置 default 与 mono，用 `PI_THEME` 选择（预留自定义扩展）。
 - `/thinking` 与 `/model` 一致：无参数打开 ↑/↓ 选择器（off/minimal/low/medium/high/xhigh），Enter 确认、Esc 取消；`/thinking <级别>` 直接设置。不做模型能力校验，真实请求报错时终端提示“可能是模型不支持该 thinking 级别”。
-- slash 命令：/help /model /thinking /compact /clear /new /resume /sessions /image /tools /skills /memory /cost /context /quit + 用户模板（`~/.pi-cpp/templates/<name>.md` → `/<name> 参数`）。`/context` 用 `estimate_context_tokens`（字符数/4、图片 4800）显示当前上下文估算与模型上限占用；`/cost` 显示当前会话、最近一次调用与进程累计的 input/output/cacheRead/cacheWrite/total 五项 token 数（不换算金额）。`/clear` 新建会话文件（只清内存会让 `/resume` 把旧历史带回来）；编码工具在启动时装配（一次性与交互模式一致），`/tools` 仅重新加载；skills 在 AgentHarness 构造时注入 system prompt。
+- 内置命令有 /help /model /thinking /compact /clear /new /resume /sessions /image /tools /skills /memory /cost /context /quit。用户模板从 `~/.pi-cpp/templates/<name>.md` 加载，通过 `/<name> 参数` 调用。`/context` 用 `estimate_context_tokens` 显示上下文估算与模型上限占用，计算示例见 [教程第 11 章](tutorial/11-sessions.md)。`/cost` 显示当前会话、最近一次调用与进程累计的 input/output/cacheRead/cacheWrite/total 五项 token 数，不换算金额。`/clear` 新建会话文件，旧历史仍可恢复。两种模式都在启动时装配编码工具，`/tools` 仅重新加载。skills 在 AgentHarness 构造时注入 system prompt。
 - 管道模式（非 TTY 或带参数）：`picpp "prompt" [--image path]`，订阅事件流式打印 + usage 行；退出前 kill 全部子进程组，避免 bash 工具遗留孤儿进程。
 
 ## 6. 并发模型
