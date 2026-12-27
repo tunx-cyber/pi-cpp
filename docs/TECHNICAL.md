@@ -59,7 +59,7 @@ pi-cpp/
 ### 2.2 模型表与远端列表（model_registry.h）
 
 - 只读表保存 `deepseek-v4-flash` 与 `deepseek-v4-pro` 的元数据。两者都支持思考，上下文窗口为 1M，最大输出为 384k。
-- `list_remote_models` 调用 `GET {baseUrl}/models`，由 `parse_model_list_response` 按服务端顺序保留每个有效 id 的第一条记录。`AgentSession::ensure_model` 启动时用列表校验配置，缺少所选模型时优先选第一个对话模型。`/model` 和 Ctrl+P 使用同一列表。
+- `list_remote_models` 调用 `GET {baseUrl}/models`，由 `parse_model_list_response` 按服务端顺序保留每个有效 id 的第一条记录。`AgentSession::select_model_from_list` 负责从列表选择模型，供单次调用和交互模式共用。
 - `resolve_model_info(id, baseUrl)` 优先返回精确匹配的内置模型。远端模型保留原 id 和端点，通过 `find_model_template` 按 provider 前缀、端点 host 依次推断能力。同族候选中优先选择 id 公共前缀最长的模型。
 - 无法匹配时，新选的模型使用通用配置，支持文本和图片，默认关闭推理，上下文窗口为 131072，最大输出为 32768。`AgentHarness::reload` 恢复历史会话时沿用构造时的默认模型配置。
 - **不做 thinking 能力校验**：不再根据模型元数据过滤/回退级别（`get_supported_thinking_levels`/`clamp_thinking_level` 已删除）。`thinkingLevelMap` 只用于 wire 映射（如 high→"high"、xhigh→"max"，无映射时原样发送级别名）；模型是否支持由真实请求决定，错误直接显示给用户并提示可用 `/thinking` 调整。
@@ -266,7 +266,9 @@ JSONL 格式（pi 兼容 version-3）：
 
 模型与 thinking 的运行期状态：`AgentSession` 持有 `Settings` 副本 + `current_model_id_`。`/model`、`/thinking` 只改内存并写会话 JSONL 的 `model_change` / `thinking_level_change` 条目（`--resume` 时恢复），不落任何配置文件；`PI_MODEL` / `PI_THINKING` 是启动默认值。
 
-**`ensure_model` 每次启动都向端点 `GET /models` 校验一次**：配置的模型在列表里就保留；不在列表（换了端点/key、或恢复的旧会话记录）时改用端点里第一个对话模型（跳过 `asr`/`tts`/`voice`/`embed` 等非对话条目），并把提示写入 `noticeOut` 由入口打印；端点不可达时沿用已配置模型，只有连一个模型都没有才报错。自动选择的结果只在进程内（`current_model_id_`）。
+**启动时直接使用会话已有模型。** 恢复的模型或 `PI_MODEL` 已提供 id 时，两种入口都跳过列表请求。若配置过期，首次实际请求会返回服务端错误，可通过 `/model` 重选。没有模型时，单次调用同步执行 `ensure_model`，REPL 则在独立线程调用 `list_models`，由 UI 线程处理 `ModelsLoaded` 事件，优先选择第一个对话模型（跳过 `asr`、`tts`、`voice`、`embed` 等条目）。手动切换或恢复会话后，迟到的自动选择结果不会覆盖已有模型。
+
+REPL 同时只允许一个模型列表请求。启动探测、`/model`、未缓存 id 的验证和首次 Ctrl+P 可共用该请求。列表线程只读端点配置，UI 线程更新缓存和会话。退出时通过 HTTP 客户端的取消信号中止请求并回收线程。等待模型期间按 Enter 会保留输入并在就绪后发送，Esc 或编辑会取消自动发送。
 
 金额与单价配置已移除：单价随时变动且无法由客户端确定，用量只统计四项 token（`/cost` 查看）。
 
@@ -290,7 +292,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 - **键盘协议**：进入 raw mode 时发送 `CSI > 1 u` 启用 CSI-u/kitty 键盘协议（iTerm2/kitty/WezTerm 支持；不支持的终端忽略并继续发传统字节流），退出时 `CSI < u` 弹栈。按键统一经 `decode_key_event` 解码为 KeyEvent：兼容传统字节（CR/LF、BS、ESC [ 序列）与 CSI-u（`<codepoint>[;<modifiers>]u`）；Ctrl+C 等修饰键在两种编码下都映射一致。Shift+Enter（`13;1u`/`13;2u`）、Ctrl+J（`106;4u`）、Option+Enter（`ESC CR`）三种编码都映射为换行。
 - **底部输入区**使用 `TIOCGWINSZ` 读取窗口尺寸，按编辑行和菜单的实际高度预留底部空间。ANSI 滚动区域（DECSTBM）将已提交的消息、流式回复、工具输出和状态栏限制在上方。等待输入时保存输出光标并定位到编辑位置，处理事件前恢复输出光标。窗口缩放后重新布局，退出时恢复全屏滚动。
 - 空闲时输入 `/`，**命令菜单**在输入区上方实时列出匹配的内建命令和用户模板。内建命令与 `/help` 共用 `builtin_command_entries()`。↑/↓ 移动高亮，Tab 补全，Enter 执行。菜单和模型选择器共用 `pi/app/selection.h` 的滚动逻辑，最多显示 8 条，空间允许时提示剩余数量。
-- 输入不带参数的 `/model` 时，REPL 同步请求 `GET /models`，临时显示获取进度，完成后在输入区上方打开**模型选择器**。↑/↓ 移动高亮，Enter 确认，Esc 或 Ctrl+C 取消，其他按键不修改输入。`*` 标记当前模型。请求失败或列表为空时，REPL 提示原因并建议使用 `/model <id>`。
+- 输入不带参数的 `/model` 时，REPL 在后台刷新 `GET /models`，完成后在输入区上方打开**模型选择器**。↑/↓ 移动高亮，Enter 确认，Esc 或 Ctrl+C 取消，其他按键不修改输入。`*` 标记当前模型。请求失败或列表为空时，REPL 提示原因并建议使用 `/model <id>`。
 - **多行输入**可通过 Shift+Enter、Ctrl+J 或 Option+Enter 插入换行。长行按显示宽度自动折行，中文和全角字符按两列计算。输入区向上扩展，空间不足时优先显示光标所在行。
 - 行编辑：逐字符回显、Backspace（按 UTF-8 序列删除）、左右方向键、Home/End、Ctrl+L 重绘；Esc 序列后续字节带超时读取（裸按 Esc 不再挂起 UI）。
 - 流式快捷键：Enter=steer（整行入队）、Esc=abort、Ctrl+C=退出（二次确认，流式中始终生效）。
@@ -450,5 +452,5 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 - REPL 命令错误显示在终端，运行作用域保证恢复终端设置；非交互入口捕获异常并以非零状态退出。
 - `terminal_input.cpp` 解码按键，`repl_commands.cpp` 负责命令，`repl_events.cpp` 和 `repl_render.cpp` 分别处理事件与显示。
 
-PTY 冒烟覆盖菜单（↑/↓ 选择 + Tab 补全）、`/model` 选择器、Shift+Enter、Ctrl+J、底部输入区、窗口缩放、回复期间的中文编辑、Ctrl+C 退出与终端设置恢复。
+PTY 冒烟覆盖跳过模型探测、慢响应期间输入与退出、手动选模优先级、菜单（↑/↓ 选择 + Tab 补全）、`/model` 选择器、Shift+Enter、Ctrl+J、底部输入区、窗口缩放、回复期间的中文编辑、Ctrl+C 退出与终端设置恢复。
 macOS 构建与检查由 CI 执行，本地未运行。

@@ -73,7 +73,9 @@ echo "hello" | ./build/picpp
 
 网络层使用 HTTP/1.1，HTTPS 由 OpenSSL 校验证书链和主机名。私有 CA 可通过进程环境变量 `SSL_CERT_FILE` 指定。代理配置也从进程环境读取，支持 `http_proxy`、`https_proxy`、`all_proxy`、`no_proxy` 及对应大写形式。代理地址可写成 `http://host:port`，HTTPS 请求通过 CONNECT 建立隧道。当前支持无需鉴权的 HTTP 代理，`localhost`、`127.0.0.0/8` 和 `::1` 直连。
 
-启动时会向端点 `GET /models` 校验配置的模型：不在列表里（换了端点/key、或恢复的旧会话）就自动切到端点里第一个**对话**模型（跳过 `*-asr`、`*-tts-*`、embedding 等条目）并打印提示。交互模式启动行会显示 `模型：<id>（<端点>）`。
+启动时优先沿用恢复会话里的模型或 `PI_MODEL`，跳过 `GET /models`。如果换了端点或密钥，旧模型不可用时请用 `/model` 重新选择。交互模式会显示实际使用的模型和端点。
+
+没有指定模型时，REPL 立即显示输入框，在后台获取模型列表并优先选择第一个对话模型。此时可以输入消息，按 `Enter` 后会在模型就绪时自动发送。按 `Esc` 或继续编辑可以取消自动发送并保留草稿。单次命令和管道模式会等到选好模型再发送。
 
 `/model` 与 `/thinking` 的切换写入当前会话的 JSONL，`--resume` 会恢复这两项设置。子 Agent 在执行时读取当前选择。启动默认值由环境变量决定。
 
@@ -83,9 +85,9 @@ REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /im
 
 - `/sessions` 列出历史会话（序号 / 时间 / 首条消息预览 / 消息数，标出当前会话）；流式扫描元数据，不把整份会话读进内存
 - `/resume` 恢复最近会话；`/resume <序号>` 或 `/resume <id 前缀>` 恢复到指定会话（类似 `claude --resume`）
-- `/model` 无参时请求 OpenAI 兼容端点的 `GET {baseUrl}/models`，用 ↑/↓ 选择、Enter 确认、Esc 取消；`/model <id>` 直接切换，`Ctrl+P` 循环切换
+- `/model` 在后台刷新列表，已有请求时复用。用 ↑/↓ 选择、Enter 确认、Esc 取消。`/model <id>` 直接切换内置或已缓存的模型，其他 id 在后台验证。`Ctrl+P` 使用缓存循环切换，首次没有列表时按需获取。
 - `/thinking` 无参时同样用 ↑/↓ 选择（off/minimal/low/medium/high/xhigh），`/thinking <级别>` 直接设置；不做模型能力预校验，真实请求失败会把错误显示出来
-- 默认模型不写死：`PI_MODEL` 没设置时取端点 `GET /models` 里第一个对话模型；端点不可达时状态栏显示 `[model=未选择]`，选好模型前不会发送请求
+- 自动获取模型失败时，REPL 会保留待发消息，可用 `/model` 重试或用 `/model <id>` 指定模型。
 - 端点只返回模型 id：`deepseek-*` 等远端 id 会自动继承同族模型的能力（reasoning / thinking 映射 / 上下文窗口），因此 `/thinking` 对这类模型仍可用（off/high/xhigh）
 - `/cost` 显示当前会话、最近一次调用与进程累计的 input / output / cacheRead / cacheWrite / total token 数。单价无法确定，因此只记录 token，不显示金额
 - `/context` 显示当前上下文的 token 估算（字符数/4，图片按 4800）与模型上限占用百分比
