@@ -160,24 +160,6 @@ int run_app(int argc, char** argv)
     pi::Settings settings = pi::Settings::load();
     pi::AgentSession session(settings, cwd);
     if (!open_session(session)) return 1;
-    // 无默认模型：没配置时向端点要模型列表，取第一个。失败不阻止进入 REPL，
-    // 用户可用 /model 重新拉取（或 /model <id> 直接指定）。
-    {
-        std::string model_error;
-        std::string model_notice;
-        if (session.ensure_model(&model_error, &model_notice))
-        {
-            if (!model_notice.empty()) std::cout << model_notice << std::endl;
-            // 一并显示端点：PI_BASE_URL 的 shell 环境变量会盖过 .env，写错时看不出用的是哪个
-            std::cout << "模型：" << session.model().id << "（" << settings.baseUrl << "）"
-                      << std::endl;
-        }
-        else
-        {
-            std::cerr << "无法获取默认模型：" << model_error << std::endl;
-            std::cerr << "（进入 REPL 后用 /model 选择模型，或设置 PI_MODEL）" << std::endl;
-        }
-    }
     // 交互模式与一次性模式一致：启动即装配编码工具（read/bash/edit/write/grep/find/ls/
     // web_fetch/web_search）。此前只有 /tools 才装，用户不敲命令就无法读写文件。
     session.load_coding_tools();

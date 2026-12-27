@@ -34,7 +34,13 @@ class Endpoint(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.model_requests += 1
-        self.reply(self.server.model_data, "application/json")
+        self.server.fetch_started.set()
+        if not self.server.allow_models.wait(8):
+            return
+        try:
+            self.reply(self.server.model_data, "application/json")
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The quit test deliberately closes the connection first.
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -100,12 +106,13 @@ def run_repl(client, directory, server, check, model="", args=()):
                 check(expect, resize, server)
                 expect("\x1b[r", b"\x03")
                 expect("\x1b[<u")
-                if proc.wait(timeout=5) != 0 or termios.tcgetattr(tty) != original:
+                if proc.wait(timeout=3) != 0 or termios.tcgetattr(tty) != original:
                     raise AssertionError("REPL failed to exit cleanly or restore the terminal")
             finally:
                 if proc.poll() is None:
                     proc.kill()
     finally:
+        server.allow_models.set()
         os.close(master)
         os.close(tty)
 
@@ -147,6 +154,36 @@ def check_interaction(expect, resize, server):
     expect(row_at(10) + "中")
 
 
+def check_shared_request(expect, resize, server):
+    expect("pi> ")
+    assert server.fetch_started.wait(3)
+    expect("pi> /model\r", b"/model\r")
+    server.allow_models.set()
+    expect("模型列表（3）")
+    expect("已取消选择", b"\x1b")
+    expect("model → model-second", b"/model model-second\r")
+
+
+def check_override(expect, resize, server):
+    expect("pi> ")
+    assert server.fetch_started.wait(3)
+    expect("model → deepseek-v4-flash", b"/model deepseek-v4-flash\r")
+    server.allow_models.set()
+    expect("used-deepseek-v4-flash", b"startup-test\r")
+    expect("[model=deepseek-v4-flash]")
+
+
+def check_resume(expect, resize, server):
+    expect("模型：deepseek-v4-flash")
+    expect("pi> ")
+
+
+def check_quit_while_loading(expect, resize, server):
+    expect("pi> ")
+    assert server.fetch_started.wait(3)
+    # The server remains blocked until the client has exited.
+
+
 def test_startup(client, directory, server):
     (directory / ".env").touch()
     (directory / "CMakeLists.txt").touch()
@@ -160,6 +197,23 @@ def test_startup(client, directory, server):
     assert server.model_requests == 0
 
     run_repl(client, directory, server, check_interaction, "model-first")
+    assert server.model_requests == 2  # Two explicit /model invocations only.
+
+    server.model_data = b'{"data":[{"id":"non-chat-asr"},{"id":"model-first"},{"id":"model-second"}]}'
+    for check in (check_shared_request, check_override):
+        server.fetch_started.clear()
+        server.allow_models.clear()
+        before = server.model_requests
+        run_repl(client, directory, server, check)
+        assert server.model_requests == before + 1
+
+    before = server.model_requests
+    run_repl(client, directory, server, check_resume, args=("--resume",))
+    assert server.model_requests == before
+
+    server.fetch_started.clear()
+    server.allow_models.clear()
+    run_repl(client, directory, server, check_quit_while_loading)
 
 
 if __name__ == "__main__":
@@ -167,6 +221,9 @@ if __name__ == "__main__":
         server.continue_reply = threading.Event()
         server.model_requests = 0
         server.model_data = b'{"data":[{"id":"model-first"},{"id":"model-second"}]}'
+        server.fetch_started = threading.Event()
+        server.allow_models = threading.Event()
+        server.allow_models.set()
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:

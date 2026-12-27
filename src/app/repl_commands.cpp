@@ -2,6 +2,7 @@
 #include <iostream>
 #include <optional>
 #include <sstream>
+#include <utility>
 
 #include "pi/ai/model_registry.h"
 #include "pi/app/images.h"
@@ -232,35 +233,18 @@ void Repl::handle_command(const std::string& line)
             if (arg_start != std::string::npos)
             {
                 const std::string model_id = line.substr(arg_start);
-                // 内置元数据优先，其次以端点 GET /models 为准。
-                bool verified = get_model(model_id).has_value();
-                std::string warning;
-                if (!verified)
-                {
-                    const bool remote_ok = load_remote_models(true);
-                    verified =
-                        remote_ok && std::find(remote_model_ids_.begin(), remote_model_ids_.end(),
-                                               model_id) != remote_model_ids_.end();
-                    if (!remote_ok)
-                    {
-                        // 端点不可用时无法验证：仍允许直接指定，避免离线/代理场景被卡死。
-                        warning =
-                            "无法验证模型 id（GET /models 失败：" + remote_models_error_ + "）";
-                    }
-                    else if (!verified)
-                    {
-                        std::cout << "未知模型：" << model_id << "（/model 查看可用列表）"
-                                  << std::endl;
-                        return;
-                    }
-                }
-                if (!warning.empty()) std::cout << warning << std::endl;
-                std::cout << apply_model(model_id) << std::endl;
+                // 内置模型和已获取的远端 id 可直接切换。其他 id 在后台验证。
+                if (get_model(model_id) ||
+                    std::find(remote_model_ids_.begin(), remote_model_ids_.end(), model_id) !=
+                        remote_model_ids_.end())
+                    std::cout << apply_model(model_id) << std::endl;
+                else
+                    request_models(ModelAction::Verify, model_id);
                 return;
             }
         }
         // 无参数：打开交互式选择器（↑/↓ 选择，Enter 确认，Esc 取消）
-        open_model_picker();
+        request_models(ModelAction::Pick);
         return;
     }
     if (name == "thinking")
@@ -437,6 +421,7 @@ void Repl::handle_command(const std::string& line)
     }
     if (name == "image")
     {
+        if (!require_model()) return;
         const std::string path = line.substr(space + 1);
         const auto block = load_image_as_block(path);
         if (block)
@@ -484,7 +469,7 @@ std::string Repl::help_text()
     }
     out += "/model、/thinking 无参数时打开选择器：↑/↓ 选择，Enter 确认，Esc 取消\n";
     out += "/context 显示当前上下文 token 估算；/compact 手动压缩上下文（不再自动压缩）\n";
-    out += "默认模型：未配置时取 GET /models 返回的第一个模型（不写死）\n";
+    out += "未设置默认模型时，后台获取列表并选择第一个对话模型\n";
     out += "\n用户模板：~/.pi-cpp/templates/<name>.md → /<name> 参数\n";
     out += "输入：Enter=提交  Shift+Enter/Ctrl+J/Option+Enter=换行\n";
     out += "      （Shift+Enter 需终端支持 CSI-u/kitty 键盘协议：iTerm2/kitty/WezTerm）\n";
@@ -587,29 +572,6 @@ void Repl::open_picker(PickerKind kind, std::vector<std::string> items, std::str
 
 void Repl::open_model_picker()
 {
-    std::string endpoint = session_.base_url();
-    while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
-
-    // /models 是同步请求（最长 10s），先给出提示；完成后擦掉该提示再渲染选择器。
-    std::cout << terminal::clip_line("正在获取模型列表（GET " + endpoint + "/models）…",
-                                     terminal_cols_)
-              << std::flush;
-    const bool remote_ok = load_remote_models(true);
-    std::cout << "\r\033[2K" << std::flush;
-
-    if (!remote_ok)
-    {
-        std::cout << "无法获取模型列表：" << remote_models_error_ << "\n"
-                  << "可用 /model <id> 直接指定模型 id" << std::endl;
-        return;
-    }
-    if (remote_model_ids_.empty())
-    {
-        std::cout << "端点未返回任何模型（GET " << endpoint << "/models）\n"
-                  << "可用 /model <id> 直接指定模型 id" << std::endl;
-        return;
-    }
-
     open_picker(PickerKind::Model, remote_model_ids_,
                 "模型列表（" + std::to_string(remote_model_ids_.size()) +
                     "）：↑/↓ 选择  Enter 确认  Esc 取消");
@@ -650,6 +612,8 @@ void Repl::apply_picker_selection()
 
 std::string Repl::apply_model(const std::string& model_id)
 {
+    // 手动选择（含 Ctrl+P 使用缓存）优先于未完成的校验和选择器请求。
+    model_action_ = ModelAction::Discover;
     session_.set_model(model_id);
     return "model → " + session_.model().id;
 }
@@ -662,31 +626,97 @@ std::string Repl::apply_thinking(const std::string& level_name)
     return std::string("thinking → ") + to_string(*level);
 }
 
-bool Repl::load_remote_models(bool force)
+void Repl::print_current_model() const
 {
-    if (remote_models_loaded_ && !force) return remote_models_error_.empty();
-    const RemoteModelList list = session_.list_models();
-    remote_models_loaded_ = true;
-    remote_models_error_ = list.error;
-    remote_model_ids_.clear();
-    if (list.error.empty())
-    {
-        remote_model_ids_.reserve(list.models.size());
-        for (const auto& model : list.models) remote_model_ids_.push_back(model.id);
-    }
-    return list.error.empty();
+    std::cout << "模型：" << session_.model().id << "（" << session_.base_url() << "）"
+              << std::endl;
 }
 
-std::vector<std::string> Repl::available_model_ids()
+bool Repl::require_model() const
 {
-    // 远端列表优先；首次 Ctrl+P 时拉取一次，失败则回退内置/自定义模型表。
-    if (load_remote_models(false) && !remote_model_ids_.empty()) return remote_model_ids_;
-    return registered_model_ids();
+    if (!session_.model().id.empty()) return true;
+    std::cout << (model_worker_.joinable() ? "正在获取模型，请稍后重试"
+                                           : "尚未选择模型，请先运行 /model 选择")
+              << std::endl;
+    return false;
+}
+
+void Repl::request_models(ModelAction action, std::string model_id)
+{
+    model_action_ = action;
+    requested_model_id_ = std::move(model_id);
+    if (model_worker_.joinable()) return;
+
+    std::cout << "正在获取模型列表（GET " << session_.base_url() << "/models）…" << std::endl;
+    model_worker_ = std::thread(
+        [this]
+        {
+            UiEvent event;
+            event.type = UiEvent::Type::ModelsLoaded;
+            event.models = session_.list_models(model_abort_);
+            enqueue(std::move(event));
+        });
+}
+
+void Repl::handle_models_loaded(const RemoteModelList& list)
+{
+    const auto action = std::exchange(model_action_, ModelAction::Discover);
+    remote_models_loaded_ = true;
+    remote_model_ids_.clear();
+    for (const auto& model : list.models) remote_model_ids_.push_back(model.id);
+
+    // 后台只做网络请求。此时用户可能已经切换模型、恢复会话或开始对话。
+    if (streaming_) return;
+    if (action == ModelAction::Verify)
+    {
+        if (!list.error.empty())
+            std::cout << "无法验证模型 id（GET /models 失败：" << list.error << "）" << std::endl;
+        else if (std::find(remote_model_ids_.begin(), remote_model_ids_.end(),
+                           requested_model_id_) == remote_model_ids_.end())
+        {
+            std::cout << "未知模型：" << requested_model_id_ << "（/model 查看可用列表）"
+                      << std::endl;
+            return;
+        }
+        std::cout << apply_model(requested_model_id_) << std::endl;
+    }
+    else if (action == ModelAction::Cycle)
+    {
+        cycle_model();
+    }
+    else
+    {
+        if (session_.model().id.empty())
+        {
+            std::string error;
+            if (!session_.select_model_from_list(list, &error))
+            {
+                std::cout << "无法获取默认模型：" << error << "\n"
+                          << "可用 /model 重试或 /model <id> 直接指定模型" << std::endl;
+                return;
+            }
+            print_current_model();
+        }
+        if (action == ModelAction::Pick)
+        {
+            if (remote_model_ids_.empty())
+                std::cout << "无法获取模型列表："
+                          << (list.error.empty() ? "端点未返回任何模型" : list.error)
+                          << "\n可用 /model <id> 直接指定模型 id" << std::endl;
+            else
+                open_model_picker();
+        }
+    }
 }
 
 void Repl::cycle_model()
 {
-    std::vector<std::string> ids = available_model_ids();
+    if (!remote_models_loaded_)
+    {
+        request_models(ModelAction::Cycle);
+        return;
+    }
+    const auto ids = remote_model_ids_.empty() ? registered_model_ids() : remote_model_ids_;
     if (ids.empty())
     {
         std::cout << "没有可用模型（/model 查看）" << std::endl;

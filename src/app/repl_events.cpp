@@ -142,6 +142,17 @@ void Repl::drain_events()
     {
         switch (event.type)
         {
+            case UiEvent::Type::ModelsLoaded:
+                model_worker_.join();
+                try
+                {
+                    handle_models_loaded(event.models);
+                }
+                catch (const std::exception& error)
+                {
+                    std::cout << "[error] " << error.what() << std::endl;
+                }
+                break;
             case UiEvent::Type::Delta:
                 print_delta(event.text);
                 break;

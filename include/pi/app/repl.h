@@ -5,6 +5,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -60,12 +61,14 @@ class Repl
             RunEnd,
             ToolStart,
             ToolEnd,
+            ModelsLoaded,
         };
         Type type = Type::Delta;
         std::string text;
         std::string toolName;
         std::string detail;    // ToolStart=命令参数, ToolEnd=待显示的输出
         bool isError = false;  // ToolEnd：工具失败（打印 failed 而不是 done）
+        RemoteModelList models{};
     };
 
     // ---------- 输入 ----------
@@ -141,10 +144,17 @@ class Repl
 
     // ---------- 模型列表（OpenAI 兼容 GET /models） ----------
 
-    /** 拉取端点模型列表并缓存；force=true 强制重新请求。返回是否成功。 */
-    bool load_remote_models(bool force);
-    /** 可切换的模型 id：远端列表优先，请求失败/为空时回退注册表。 */
-    std::vector<std::string> available_model_ids();
+    enum class ModelAction
+    {
+        Discover,
+        Pick,
+        Verify,
+        Cycle,
+    };
+    void request_models(ModelAction action, std::string model_id = {});
+    void handle_models_loaded(const RemoteModelList& list);
+    void print_current_model() const;
+    bool require_model() const;
 
     AgentSession& session_;
     std::string cwd_;
@@ -176,10 +186,13 @@ class Repl
     std::string picker_title_;
     size_t picker_index_ = 0;
 
-    // 远端模型列表缓存（/model、Ctrl+P 共用；/model 每次强制刷新）
+    // 同一时刻只发一个列表请求，UI 线程按最新操作处理结果。
+    std::thread model_worker_;
+    std::shared_ptr<std::atomic<bool>> model_abort_ = std::make_shared<std::atomic<bool>>(false);
+    ModelAction model_action_ = ModelAction::Discover;
+    std::string requested_model_id_;
     std::vector<std::string> remote_model_ids_;
     bool remote_models_loaded_ = false;
-    std::string remote_models_error_;
 
     // 历史记录
     std::vector<std::string> history_;

@@ -45,6 +45,8 @@ Repl::Repl(AgentSession& session, std::string cwd, Theme theme, bool show_histor
 
 Repl::~Repl()
 {
+    model_abort_->store(true);
+    if (model_worker_.joinable()) model_worker_.join();
     session_.abort();
     if (unsubscribe_) unsubscribe_();
     PosixShell::kill_all_children();
@@ -53,6 +55,10 @@ Repl::~Repl()
 
 int Repl::run()
 {
+    if (session_.model().id.empty())
+        request_models(ModelAction::Discover);
+    else
+        print_current_model();
     print_banner();
     if (show_history_on_start_) print_conversation();
     enter_raw_mode();
@@ -302,6 +308,12 @@ void Repl::handle_input()
             break;
         }
         case KeyEvent::Type::Esc:
+            if (model_action_ != ModelAction::Discover)
+            {
+                model_action_ = ModelAction::Discover;
+                std::cout << "已取消选择" << std::endl;
+            }
+            break;
         default:
             break;
     }
@@ -327,6 +339,9 @@ void Repl::erase_char_before_cursor()
 
 void Repl::submit_line()
 {
+    const size_t first = line_buffer_.find_first_not_of(" \t");
+    // 新命令或新一轮对话取代尚未完成的选择操作。
+    model_action_ = ModelAction::Discover;
     std::string line = line_buffer_;
     line_buffer_.clear();
     cursor_ = 0;
@@ -334,7 +349,6 @@ void Repl::submit_line()
     menu_index_ = 0;
 
     // 去掉首尾空白：纯空白行既不进历史，也不发一次空请求。
-    const size_t first = line.find_first_not_of(" \t");
     if (first == std::string::npos)
     {
         return;
@@ -355,11 +369,6 @@ void Repl::submit_line()
     {
         handle_command(line);
     }
-    else if (session_.model().id.empty())
-    {
-        // 未配置默认模型且尚未从端点取到模型：不发送空模型请求。
-        std::cout << "尚未选择模型：请先运行 /model 选择（列表来自 GET /models）" << std::endl;
-    }
     else
     {
         start_run(line);
@@ -375,6 +384,7 @@ void Repl::request_abort()
 
 void Repl::start_run(const std::string& line)
 {
+    if (!require_model()) return;
     streaming_ = true;
     prompt_run_ = true;
     run_finished_.store(false);
@@ -398,7 +408,7 @@ void Repl::start_run(const std::string& line)
 
 void Repl::start_compact()
 {
-    if (streaming_) return;
+    if (streaming_ || !require_model()) return;
     streaming_ = true;
     prompt_run_ = false;
     run_finished_.store(false);
