@@ -163,6 +163,7 @@ if(BUILD_TESTING)
     tests/app/selection_test.cpp
     tests/app/theme_test.cpp
     tests/app/conversation_format_test.cpp
+    tests/app/repl_events_test.cpp
     tests/app/agent_session_test.cpp
   )
   target_include_directories(pi_tests PRIVATE tests)

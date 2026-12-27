@@ -96,7 +96,7 @@ c++ -std=c++17 -Iinclude build/lesson/window.cpp -o build/lesson/window
 |---|---|---|
 | 参数、环境和工作目录从哪来 | [入口](../../apps/repl/main.cpp) · [加载配置](../../src/app/settings.cpp) | [Settings](../../include/pi/app/settings.h) |
 | 一次命令怎样影响会话 | [装配会话](../../src/app/agent_session.cpp) | [AgentSession](../../include/pi/app/agent_session.h) |
-| 界面怎么接收增量 | [事件循环](../../src/app/repl.cpp) · [事件转换](../../src/app/repl_events.cpp) | [Repl](../../include/pi/app/repl.h) |
+| 界面怎么接收增量 | [事件循环](../../src/app/repl.cpp) · [事件转换](../../src/app/repl_events.cpp) | [Repl](../../include/pi/app/repl.h) · [事件队列](../../include/pi/app/repl_events.h) |
 | 按键、菜单和光标如何配合 | [键盘](../../src/app/terminal_input.cpp) · [菜单](../../src/app/repl_commands.cpp) · [绘制](../../src/app/repl_render.cpp) | [KeyEvent](../../include/pi/app/terminal_input.h) · [选择窗口](../../include/pi/app/selection.h) · [主题](../../include/pi/app/theme.h) |
 | 回放文字为何有时变短 | [显示时截断](../../src/app/conversation_format.cpp) | [回放接口](../../include/pi/app/conversation_format.h) |
 | 图片和资源统计怎么处理 | [图片](../../src/app/images.cpp) · [内存采样](../../src/app/memory_monitor.cpp) | [图片接口](../../include/pi/app/images.h) · [内存字段](../../include/pi/app/memory_monitor.h) · [用量格式](../../include/pi/app/usage_format.h) |

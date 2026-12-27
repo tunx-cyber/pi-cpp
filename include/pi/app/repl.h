@@ -3,16 +3,15 @@
 #include <termios.h>
 
 #include <atomic>
-#include <deque>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "pi/app/agent_session.h"
 #include "pi/app/memory_monitor.h"
+#include "pi/app/repl_events.h"
 #include "pi/app/terminal_input.h"
 #include "pi/app/theme.h"
 #include "pi/harness/env.h"
@@ -53,23 +52,7 @@ class Repl
     /** 命令菜单/模型选择器最多显示的条目数（超出部分滚动）。 */
     static constexpr size_t kMenuMaxLines = 8;
 
-    struct UiEvent
-    {
-        enum class Type
-        {
-            Delta,
-            RunEnd,
-            ToolStart,
-            ToolEnd,
-            ModelsLoaded,
-        };
-        Type type = Type::Delta;
-        std::string text;
-        std::string toolName;
-        std::string detail;    // ToolStart=命令参数, ToolEnd=待显示的输出
-        bool isError = false;  // ToolEnd：工具失败（打印 failed 而不是 done）
-        RemoteModelList models{};
-    };
+    using UiEvent = ReplEventQueue::Event;
 
     // ---------- 输入 ----------
 
@@ -201,8 +184,7 @@ class Repl
     std::string saved_line_;  // 导航前暂存当前输入
 
     // 事件通道：worker → UI
-    std::mutex event_mutex_;
-    std::deque<UiEvent> event_queue_;
+    ReplEventQueue event_queue_;
     UniqueFd event_read_;
     UniqueFd event_write_;
     std::thread worker_;

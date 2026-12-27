@@ -1,6 +1,7 @@
 #include <unistd.h>
 
 #include <cctype>
+#include <cerrno>
 
 #include <iostream>
 #include <sstream>
@@ -81,7 +82,7 @@ void Repl::handle_agent_event(const AgentEvent& event)
             // 去掉末尾多余换行
             while (!detail.empty() && detail.back() == '\n') detail.pop_back();
         }
-        else
+        else if (event.toolName == "bash" || event.toolName == "edit")
         {
             for (const auto& block : event.result.content)
             {
@@ -119,26 +120,43 @@ void Repl::handle_agent_event(const AgentEvent& event)
     }
 }
 
+bool ReplEventQueue::push(Event event)
+{
+    constexpr size_t kMaxMergedBytes = 16 * 1024;
+    if (event.type == Event::Type::Delta && event.text.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool wake = events_.empty();
+    if (!wake && event.type == Event::Type::Delta && events_.back().type == Event::Type::Delta &&
+        events_.back().text.size() + event.text.size() <= kMaxMergedBytes)
+    {
+        events_.back().text += event.text;
+        return false;
+    }
+    events_.push_back(std::move(event));
+    return wake;
+}
+
+std::deque<ReplEventQueue::Event> ReplEventQueue::take_all()
+{
+    std::deque<Event> batch;
+    std::lock_guard<std::mutex> lock(mutex_);
+    events_.swap(batch);
+    return batch;
+}
+
 void Repl::enqueue(UiEvent event)
 {
+    if (!event_queue_.push(std::move(event))) return;
+    // 同一批事件只需要一次通知。管道满时已经可读，只有 EINTR 需要重试。
+    const char byte = 1;
+    while (write(event_write_.get(), &byte, 1) < 0 && errno == EINTR)
     {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        event_queue_.push_back(std::move(event));
     }
-    char byte = 1;
-    ssize_t ignored = write(event_write_.get(), &byte, 1);
-    (void)ignored;
 }
 
 void Repl::drain_events()
 {
-    std::deque<UiEvent> events;
-    {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        events.swap(event_queue_);
-    }
-
-    for (const auto& event : events)
+    for (const auto& event : event_queue_.take_all())
     {
         switch (event.type)
         {

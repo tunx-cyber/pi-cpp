@@ -317,7 +317,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 | 工具线程 T1..Tn（每批次，上限 8） | `AgentTool::execute` | 工具工作、子 agent |
 | 子 agent | 父工具线程内联（不跳线程） | 自身 HTTP |
 
-- 对话线程通过互斥锁保护的双端队列传递事件，用管道唤醒 UI 线程。工具工作线程只写各自的执行结果。
+- 对话和模型发现线程通过互斥锁保护的双端队列传递事件。队列从空变为非空时立即用管道唤醒 UI 线程。相邻的文字增量最多合并到 16 KiB，工具事件和结束事件各自保留。工具工作线程只写各自的执行结果。
 - `Agent::abort()` 设置共享取消信号。HTTP 客户端和工具在执行时检查该信号。Shell 终止命令进程组，文件遍历返回已收集的结果。子 Agent 用监视线程转发取消请求。
 - **死锁规避**：每个批次拥有独立工作线程（嵌套批次不等待父批次的线程名额）；嵌套深度/轮次上限；子 agent 状态隔离（仅共享 abort atomic）。
 - **锁与共享状态清单**：`JsonlSessionStorage::mutex_`（会话条目/索引）、`uuidv7` 内部互斥（条目 id 生成）、`AgentSession::usage_mutex_`（token 用量累计）、`Agent::state_mutex_`（状态快照）、`PendingMessageQueue` 自带互斥。规则：跨线程共享状态要么加锁，要么只在 run 线程写。
