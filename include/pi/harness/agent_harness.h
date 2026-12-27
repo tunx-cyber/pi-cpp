@@ -45,7 +45,7 @@ class AgentHarness
     void reload();
 
     void prompt(const std::string& text);
-    void prompt_messages(const std::vector<AgentMessage>& messages);
+    void prompt_messages(std::vector<AgentMessage> messages);
     void steer(AgentMessage message);
     void abort();
     void reset();

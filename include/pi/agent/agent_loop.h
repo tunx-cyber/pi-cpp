@@ -31,9 +31,8 @@ struct AgentLoopConfig
  * context 会被追加 prompt 与循环产生的消息（调用方持有）。
  * 返回本次循环新增的消息（含 prompt）。
  */
-std::vector<AgentMessage> run_agent_loop(const std::vector<AgentMessage>& prompts,
-                                         AgentContext& context, AgentLoopConfig& config,
-                                         const AgentEventSink& emit,
+std::vector<AgentMessage> run_agent_loop(std::vector<AgentMessage> prompts, AgentContext& context,
+                                         AgentLoopConfig& config, const AgentEventSink& emit,
                                          const std::shared_ptr<std::atomic<bool>>& signal);
 
 }  // namespace pi

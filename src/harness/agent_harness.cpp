@@ -1,6 +1,7 @@
 #include "pi/harness/agent_harness.h"
 
 #include <stdexcept>
+#include <utility>
 
 #include "pi/ai/model_registry.h"
 #include "pi/harness/system_prompt.h"
@@ -122,9 +123,9 @@ void AgentHarness::reload()
 
 void AgentHarness::prompt(const std::string& text) { agent_.prompt(text); }
 
-void AgentHarness::prompt_messages(const std::vector<AgentMessage>& messages)
+void AgentHarness::prompt_messages(std::vector<AgentMessage> messages)
 {
-    agent_.prompt_messages(messages);
+    agent_.prompt_messages(std::move(messages));
 }
 
 void AgentHarness::steer(AgentMessage message) { agent_.steer(std::move(message)); }

@@ -267,7 +267,7 @@ void AgentSession::prompt(const std::string& text, std::vector<ContentBlock> ima
     for (auto& image : images) user.content.push_back(std::move(image));
     std::vector<AgentMessage> messages;
     messages.push_back(std::move(user));
-    harness_.prompt_messages(messages);
+    harness_.prompt_messages(std::move(messages));
 }
 
 void AgentSession::steer(AgentMessage message) { harness_.steer(std::move(message)); }

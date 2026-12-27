@@ -421,6 +421,28 @@ TEST(AgentTest, ReadOnlySnapshotsSurviveToolsResetAndReplacement)
     EXPECT_EQ(after->back().text_content(), "done");
 }
 
+TEST(AgentTest, PromptMessagesKeepsCallerOwnedBlocksAndTheirOrder)
+{
+    auto transport = std::make_shared<ScriptedTransport>();
+    AgentOptions options;
+    options.transport = transport;
+    Agent agent(std::move(options));
+    std::vector<AgentMessage> prompts{Message::user("first"), Message::user("second")};
+    auto& image = prompts[0].content.emplace_back();
+    image.type = BlockType::Image;
+    image.mimeType = "image/png";
+    image.data.assign(8192, 'x');
+    agent.prompt_messages(prompts);
+    ASSERT_EQ(prompts[0].content.size(), 2u);
+    EXPECT_EQ(prompts[0].content[1].data.size(), 8192u);
+    ASSERT_EQ(transport->received_messages().size(), 1u);
+    const auto& received = transport->received_messages().front();
+    ASSERT_EQ(received.size(), 2u);
+    ASSERT_EQ(received[0].content.size(), 2u);
+    EXPECT_EQ(received[0].content[1].data, prompts[0].content[1].data);
+    EXPECT_EQ(received[1].text_content(), "second");
+}
+
 TEST(AgentTest, StopHookReceivesCompleteContextIncludingHistory)
 {
     AgentOptions options;

@@ -139,10 +139,10 @@ void Agent::prompt(const std::string& text)
 {
     std::vector<AgentMessage> messages;
     messages.push_back(Message::user(text));
-    prompt_messages(messages);
+    prompt_messages(std::move(messages));
 }
 
-void Agent::prompt_messages(const std::vector<AgentMessage>& messages)
+void Agent::prompt_messages(std::vector<AgentMessage> messages)
 {
     if (is_busy())
     {
@@ -150,9 +150,8 @@ void Agent::prompt_messages(const std::vector<AgentMessage>& messages)
             "Agent is already processing a prompt. Use steer() to queue a message, or wait for "
             "completion.");
     }
-    std::vector<AgentMessage> prompts = messages;
     run_with_lifecycle(
-        [this, prompts = std::move(prompts)](const std::shared_ptr<std::atomic<bool>>& signal)
+        [this, &messages](const std::shared_ptr<std::atomic<bool>>& signal)
         {
             AgentContext context;
             auto config = make_loop_config();
@@ -167,7 +166,7 @@ void Agent::prompt_messages(const std::vector<AgentMessage>& messages)
                     config.getMessageSnapshot = [this] { return message_snapshot(); };
             }
             run_agent_loop(
-                prompts, context, config, [this, &signal](const AgentEvent& event)
+                std::move(messages), context, config, [this, &signal](const AgentEvent& event)
                 { process_events(event, signal); }, signal);
         });
 }

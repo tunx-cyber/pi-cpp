@@ -286,12 +286,10 @@ void run_loop(AgentContext& current_context, std::vector<AgentMessage>& new_mess
 
 }  // namespace
 
-std::vector<AgentMessage> run_agent_loop(const std::vector<AgentMessage>& prompts,
-                                         AgentContext& context, AgentLoopConfig& config,
-                                         const AgentEventSink& emit,
+std::vector<AgentMessage> run_agent_loop(std::vector<AgentMessage> prompts, AgentContext& context,
+                                         AgentLoopConfig& config, const AgentEventSink& emit,
                                          const std::shared_ptr<std::atomic<bool>>& signal)
 {
-    std::vector<AgentMessage> new_messages = prompts;
     for (const auto& prompt : prompts)
     {
         context.messages.push_back(prompt);
@@ -305,18 +303,17 @@ std::vector<AgentMessage> run_agent_loop(const std::vector<AgentMessage>& prompt
     emit(turn_start);
     for (const auto& prompt : prompts)
     {
-        AgentEvent start;
-        start.type = AgentEvent::Type::MessageStart;
-        start.message = prompt;
-        emit(start);
-        AgentEvent end;
-        end.type = AgentEvent::Type::MessageEnd;
-        end.message = prompt;
-        emit(end);
+        AgentEvent event;
+        event.type = AgentEvent::Type::MessageStart;
+        event.message = prompt;
+        emit(event);
+        event.type = AgentEvent::Type::MessageEnd;
+        emit(event);
     }
 
-    run_loop(context, new_messages, config, signal, emit);
-    return new_messages;
+    // 传入的消息本来就是本轮新增消息的开头，直接在同一容器上续写。
+    run_loop(context, prompts, config, signal, emit);
+    return prompts;
 }
 
 }  // namespace pi

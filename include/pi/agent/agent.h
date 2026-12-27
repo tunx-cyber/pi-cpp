@@ -71,7 +71,7 @@ class Agent
 
     /** 从文本/消息启动新 prompt；busy 时抛 std::runtime_error。 */
     void prompt(const std::string& text);
-    void prompt_messages(const std::vector<AgentMessage>& messages);
+    void prompt_messages(std::vector<AgentMessage> messages);
 
    private:
     AgentLoopConfig make_loop_config();
