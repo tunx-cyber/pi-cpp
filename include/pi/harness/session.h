@@ -54,8 +54,11 @@ class JsonlSessionStorage
     Result<std::vector<SessionTreeEntry>, SessionError> get_path_to_root(
         const std::string& leafId) const;
     Result<std::vector<SessionTreeEntry>, SessionError> get_entries() const;
+    Result<SessionContext, SessionError> build_context() const;
 
    private:
+    // 索引仅在持锁期间使用，重放无需复制整棵历史中的消息正文。
+    Result<std::vector<size_t>, SessionError> path_indices_locked(const std::string& leafId) const;
     /** 无锁内部实现；调用方必须已持有 mutex_。 */
     Result<void, SessionError> append_entry_locked(SessionTreeEntry entry);
 

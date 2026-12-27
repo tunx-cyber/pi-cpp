@@ -106,6 +106,34 @@ TEST_F(SessionTest, ListFindsSessionsSortedByRecency)
     EXPECT_EQ(sessions.value[1].id, first.value.metadata().id);
 }
 
+TEST_F(SessionTest, ContextFollowsParentChainAndKeepsOnlyLatestSummaryAndRecentMessages)
+{
+    const std::string path = root_ + "/branch.jsonl";
+    ASSERT_TRUE(fs_->write_file(path,
+                                R"({"type":"session","version":3,"id":"s"}
+{"type":"thinking_level_change","id":"a","timestamp":"t","thinkingLevel":"high"}
+{"type":"message","id":"b","parentId":"a","timestamp":"t","message":{"role":"user","content":[{"type":"text","text":"old"}]}}
+{"type":"thinking_level_change","id":"x","parentId":"a","timestamp":"t","thinkingLevel":"off"}
+{"type":"message","id":"c","parentId":"b","timestamp":"t","message":{"role":"user","content":[{"type":"text","text":"kept"}]}}
+)")
+                    .ok);
+    auto opened = JsonlSessionStorage::open(*fs_, path);
+    ASSERT_TRUE(opened.ok) << opened.error.message;
+    Session session(std::make_shared<JsonlSessionStorage>(std::move(opened.value)));
+    ASSERT_TRUE(session.append_compaction("earlier", "b", 100, {}, false).ok);
+    ASSERT_TRUE(session.append_compaction("latest", "c", 80, {}, false).ok);
+    ASSERT_TRUE(session.append_message(Message::user("next")).ok);
+    const auto ctx = session.build_context();
+    ASSERT_TRUE(ctx.ok);
+    EXPECT_EQ(ctx.value.thinkingLevel, "high");
+    ASSERT_EQ(ctx.value.messages.size(), 3u);
+    EXPECT_NE(ctx.value.messages.front().text_content().find("latest"), std::string::npos);
+    EXPECT_EQ(ctx.value.messages[1].text_content(), "kept");
+    EXPECT_EQ(ctx.value.messages[2].text_content(), "next");
+    ASSERT_EQ(session.get_branch("x").value.size(), 2u);
+    EXPECT_EQ(session.get_entries().value.size(), 7u);
+}
+
 TEST_F(SessionTest, RejectsTypeMismatchedHeaderWithoutThrowing)
 {
     // 合法 JSON 但 version 类型错误：应返回 Result 错误而不是抛异常终止进程

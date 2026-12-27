@@ -62,9 +62,9 @@ void AgentHarness::reload()
     agent_.set_model(model_);
     agent_.set_thinking_level(thinking_level_);
 
-    const auto context = session_.build_context();
+    auto context = session_.build_context();
     require_session_write(context);
-    const auto& ctx = context.value;
+    auto& ctx = context.value;
     if (ctx.model)
     {
         const auto model = get_model(ctx.model->second);
@@ -117,7 +117,7 @@ void AgentHarness::reload()
     }
     // 总是设置消息（即使为空），保证切换到空会话时清空 transcript。
     // 此前 /resume 有 resumed_ 守卫，二次调用是 no-op；现在 reload() 可重复执行。
-    agent_.set_messages(ctx.messages);
+    agent_.set_messages(std::move(ctx.messages));
 }
 
 void AgentHarness::prompt(const std::string& text) { agent_.prompt(text); }
@@ -227,10 +227,10 @@ Result<std::string, CompactionError> AgentHarness::run_compaction()
     }
 
     // 重放压缩后的上下文到 agent
-    const auto context = session_.build_context();
+    auto context = session_.build_context();
     if (context.ok)
     {
-        agent_.set_messages(context.value.messages);
+        agent_.set_messages(std::move(context.value.messages));
     }
     return Result<std::string, CompactionError>::ok_value(result.value.summary);
 }

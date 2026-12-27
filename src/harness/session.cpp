@@ -5,7 +5,6 @@
 #include <ctime>
 
 #include <algorithm>
-#include <set>
 
 #include "pi/harness/env.h"
 #include "pi/harness/session_codec.h"
@@ -263,31 +262,37 @@ Result<std::vector<SessionTreeEntry>, SessionError> JsonlSessionStorage::get_pat
     const std::string& leafId) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto indices = path_indices_locked(leafId);
+    if (!indices.ok)
+        return Result<std::vector<SessionTreeEntry>, SessionError>::err_value(indices.error);
     std::vector<SessionTreeEntry> path;
-    if (leafId.empty()) return Result<std::vector<SessionTreeEntry>, SessionError>::ok_value(path);
-    std::string current = leafId;
-    std::set<std::string> visited;
-    while (true)
+    path.reserve(indices.value.size());
+    for (size_t i : indices.value) path.push_back(entries_[i]);
+    return Result<std::vector<SessionTreeEntry>, SessionError>::ok_value(std::move(path));
+}
+
+Result<std::vector<size_t>, SessionError> JsonlSessionStorage::path_indices_locked(
+    const std::string& leafId) const
+{
+    using PathResult = Result<std::vector<size_t>, SessionError>;
+    std::vector<size_t> path;
+    const std::string* current = &leafId;
+    while (!current->empty())
     {
-        if (!visited.insert(current).second)
-        {
-            return Result<std::vector<SessionTreeEntry>, SessionError>::err_value(
-                session_error(SessionErrorCode::InvalidSession,
-                              "Session tree contains a parent cycle at entry " + current));
-        }
-        const auto it = by_id_.find(current);
+        const auto it = by_id_.find(*current);
         if (it == by_id_.end())
-        {
-            return Result<std::vector<SessionTreeEntry>, SessionError>::err_value(
-                session_error(SessionErrorCode::NotFound, "Entry " + current + " not found"));
-        }
-        path.push_back(entries_[it->second]);
-        const auto& entry = entries_[it->second];
-        if (entry.parentId.empty()) break;
-        current = entry.parentId;
+            return PathResult::err_value(
+                session_error(SessionErrorCode::NotFound, "Entry " + *current + " not found"));
+        // 加载和追加均要求父节点先存在，沿父链回溯时下标必须严格递减。
+        if (!path.empty() && it->second >= path.back())
+            return PathResult::err_value(
+                session_error(SessionErrorCode::InvalidSession,
+                              "Session tree contains a parent cycle at entry " + *current));
+        path.push_back(it->second);
+        current = &entries_[it->second].parentId;
     }
     std::reverse(path.begin(), path.end());
-    return Result<std::vector<SessionTreeEntry>, SessionError>::ok_value(std::move(path));
+    return PathResult::ok_value(std::move(path));
 }
 
 Result<std::vector<SessionTreeEntry>, SessionError> JsonlSessionStorage::get_entries() const
@@ -325,33 +330,40 @@ Result<std::vector<SessionTreeEntry>, SessionError> Session::get_branch(
 
 Result<SessionContext, SessionError> Session::build_context() const
 {
-    const auto branch = get_branch();
+    if (!storage_)
+        return Result<SessionContext, SessionError>::err_value(
+            session_error(SessionErrorCode::Unknown, "no storage"));
+    return storage_->build_context();
+}
+
+Result<SessionContext, SessionError> JsonlSessionStorage::build_context() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto branch = path_indices_locked(current_leaf_id_);
     if (!branch.ok) return Result<SessionContext, SessionError>::err_value(branch.error);
 
     SessionContext context;
-    std::string thinking_level = "off";
-    std::optional<std::pair<std::string, std::string>> model;
-    std::optional<std::vector<std::string>> active_tools;
     const SessionTreeEntry* compaction = nullptr;
 
-    for (const auto& entry : branch.value)
+    for (size_t index : branch.value)
     {
+        const auto& entry = entries_[index];
         switch (entry.type)
         {
             case SessionTreeEntry::Type::ThinkingLevelChange:
-                thinking_level = entry.thinkingLevel;
+                context.thinkingLevel = entry.thinkingLevel;
                 break;
             case SessionTreeEntry::Type::ModelChange:
-                model = std::make_pair(entry.provider, entry.modelId);
+                context.model = std::make_pair(entry.provider, entry.modelId);
                 break;
             case SessionTreeEntry::Type::Message:
                 if (entry.message.role == Role::Assistant)
                 {
-                    model = std::make_pair(entry.message.provider, entry.message.model);
+                    context.model = std::make_pair(entry.message.provider, entry.message.model);
                 }
                 break;
             case SessionTreeEntry::Type::ActiveToolsChange:
-                active_tools = entry.activeToolNames;
+                context.activeToolNames = entry.activeToolNames;
                 break;
             case SessionTreeEntry::Type::Compaction:
                 compaction = &entry;
@@ -360,19 +372,7 @@ Result<SessionContext, SessionError> Session::build_context() const
                 break;
         }
     }
-    context.thinkingLevel = thinking_level;
-    context.model = model;
-    context.activeToolNames = active_tools;
-
-    std::vector<AgentMessage> messages;
-    const auto append_message = [&](const SessionTreeEntry& entry)
-    {
-        if (entry.type == SessionTreeEntry::Type::Message)
-        {
-            messages.push_back(entry.message);
-        }
-    };
-
+    auto first = branch.value.begin();
     if (compaction)
     {
         Message summary;
@@ -383,21 +383,17 @@ Result<SessionContext, SessionError> Session::build_context() const
             "The conversation history before this point was compacted into the following "
             "summary:\n\n<summary>\n" +
             compaction->summary + "\n</summary>";
-        messages.push_back(std::move(summary));
-
-        bool found_first_kept = false;
-        for (const auto& entry : branch.value)
-        {
-            if (entry.id == compaction->firstKeptEntryId) found_first_kept = true;
-            if (found_first_kept) append_message(entry);
-        }
+        context.messages.push_back(std::move(summary));
+        first = std::find_if(first, branch.value.end(), [&](size_t index)
+                             { return entries_[index].id == compaction->firstKeptEntryId; });
     }
-    else
+    context.messages.reserve(context.messages.size() + (branch.value.end() - first));
+    for (auto it = first; it != branch.value.end(); ++it)
     {
-        for (const auto& entry : branch.value) append_message(entry);
+        const auto& entry = entries_[*it];
+        if (entry.type == SessionTreeEntry::Type::Message)
+            context.messages.push_back(entry.message);
     }
-
-    context.messages = std::move(messages);
     return Result<SessionContext, SessionError>::ok_value(std::move(context));
 }
 
