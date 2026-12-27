@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "pi/ai/model_registry.h"
+#include "pi/ai/openai_request.h"
 #include "pi/ai/transport_adapter.h"
 #include "test_utils/fake_http_server.h"
 
@@ -445,6 +446,59 @@ TEST_F(TransportTest, CompleteChatAggregatesMessage)
     EXPECT_EQ(result.stopReason, StopReason::Stop);
     EXPECT_EQ(result.text_content(), "Hello");
     EXPECT_EQ(result.usage.output, 3);
+}
+
+TEST(OpenAiRequestTest, ConvertsHistoryWithoutMutatingSourceOrExposingRedactedThinking)
+{
+    Message assistant;
+    assistant.role = Role::Assistant;
+    assistant.model = "previous";
+    ContentBlock thought;
+    thought.type = BlockType::Thinking;
+    thought.thinking = "prior";
+    ContentBlock hidden = thought;
+    hidden.redacted = true;
+    hidden.thinking = "hidden";
+    ContentBlock image;
+    image.type = BlockType::Image;
+    image.data = "AAAA";
+    assistant.content = {thought, hidden};
+    auto user = Message::user("look");
+    user.content.insert(user.content.end(), {image, image});
+    auto error = assistant;
+    error.stopReason = StopReason::Error;
+    const std::vector<Message> history{assistant, error, user};
+    const auto request = build_openai_chat_request(ModelInfo{}, history, {});
+    ASSERT_EQ(request.messages.size(), 2u);
+    ASSERT_EQ(request.messages[0].content.size(), 1u);
+    EXPECT_EQ(request.messages[0].content[0].text, "prior");
+    ASSERT_EQ(request.messages[1].content.size(), 2u);
+    EXPECT_EQ(request.messages[1].content[1].text,
+              "(image omitted: model does not support images)");
+    EXPECT_EQ(history.back().content.back().data, "AAAA");
+}
+
+TEST(OpenAiRequestTest, MissingToolResultPrecedesGroupedImageAttachments)
+{
+    ModelInfo model;
+    model.input = {"image"};
+    Message assistant;
+    assistant.role = Role::Assistant;
+    ContentBlock call;
+    call.type = BlockType::ToolCall;
+    call.id = "one";
+    assistant.content.push_back(call);
+    call.id = "two";
+    assistant.content.push_back(call);
+    auto result = Message::toolResult("two", "read", "output", false);
+    result.content.emplace_back().type = BlockType::Image;
+    const auto request = build_openai_chat_request(model, {assistant, result}, {});
+    ASSERT_EQ(request.messages.size(), 4u);
+    EXPECT_EQ(request.messages[1].tool_call_id, "two");
+    EXPECT_EQ(request.messages[2].tool_call_id, "one");
+    ASSERT_EQ(request.messages[2].content.size(), 1u);
+    EXPECT_EQ(request.messages[2].content[0].text, "No result provided");
+    EXPECT_EQ(request.messages[3].role, "user");
 }
 
 TEST_F(TransportTest, ReplaysAssistantThinkingAndToolCalls)

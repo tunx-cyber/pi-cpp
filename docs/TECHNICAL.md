@@ -105,10 +105,10 @@ class TransportAdapter {
 
 `openai_request.cpp` 中的 `build_openai_chat_request` 组装一次请求所需的消息、工具和参数。
 
-1. `transform_messages` 为非视觉模型合并相邻图片占位符，跳过错误或中止的助手消息，并为缺少结果的工具调用补上 `No result provided`。跨模型回放时丢弃工具调用的 `thoughtSignature`，将可见的思考内容转成文本。
-2. `convert_messages` 输出 OpenAI 消息。`convert_assistant` 拼接文本和思考内容，按原签名回放推理字段，并序列化工具参数。`append_tool_results` 为每个结果生成独立的 tool 消息，把同组图片放在紧随其后的一条 user 消息中。
+1. `convert_messages` 直接遍历历史，跳过错误或中止的助手消息。非视觉模型用占位文本替代图片，合并相邻的图片占位符。每个工具结果生成独立的 tool 消息，缺少结果的工具调用补上 `No result provided`，同组图片放在紧随其后的一条 user 消息中。
+2. `convert_assistant` 拼接文本和思考内容，按原签名回放推理字段，并序列化工具参数。跨模型回放时跳过隐藏的思考内容，将可见的思考内容转成文本。
 3. 对支持推理的 DeepSeek 模型，适配器添加顶层 `thinking` 字段并补齐助手消息的 `reasoning_content`。`thinkingLevelMap` 决定 `reasoning_effort` 的取值。
-4. `openai_mini.cpp` 中的 `build_chat_request_body` 将额外字段合并进 JSON，单文本块且无工具调用时发送字符串，纯工具调用的助手消息发送 `content: null`。客户端统一添加鉴权头，重试时复用同一请求体。
+4. `openai_mini.cpp` 中的 `build_chat_request_body` 把临时请求的文本、图片和额外字段移入 JSON，序列化后立即释放 JSON 树，单文本块且无工具调用时发送字符串，纯工具调用的助手消息发送 `content: null`。客户端统一添加鉴权头，重试时复用同一请求体。
 
 `openai_transport.cpp` 中的 `handle_sse_event` 将每个 SSE 帧转换为零个或多个流式事件。
 
@@ -340,7 +340,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 | `packages/ai/src/types.ts` | `include/pi/ai/types.h` |
 | `packages/ai/src/models.ts` + models.generated.ts | `model_registry.h/cpp`（deepseek 子集） |
 | `packages/ai/src/providers/openai-completions.ts` | `src/ai/openai_request.cpp`、`src/ai/openai_transport.cpp` |
-| `packages/ai/src/providers/transform-messages.ts` | `src/ai/openai_request.cpp` 的 `transform_messages` |
+| `packages/ai/src/providers/transform-messages.ts` | `src/ai/openai_request.cpp` 的 `convert_messages` |
 | `packages/ai/src/utils/json-parse.ts` | `src/ai/json_util.cpp` |
 | `packages/ai/src/utils/event-stream.ts` | sink 回调（无异步流对象） |
 | `packages/agent/src/agent.ts` | `include/pi/agent/agent.h` + `src/agent/agent.cpp` |

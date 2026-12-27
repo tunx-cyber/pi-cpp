@@ -125,7 +125,7 @@ class ChatCompletionsResource
    public:
     explicit ChatCompletionsResource(OpenAIClient& client) : client_(client) {}
 
-    void stream(const ChatCompletionRequest& request,
+    void stream(ChatCompletionRequest request,
                 const std::function<bool(const ServerSentEvent&)>& on_event,
                 const RequestOptions& options = {}) const;
 

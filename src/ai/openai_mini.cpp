@@ -22,24 +22,25 @@ std::string build_url(const std::string& base_url, const std::string& path)
     return url;
 }
 
-json message_content_to_json(const ChatMessageContent& content)
+json message_content_to_json(ChatMessageContent& content)
 {
     json block = json::object();
     switch (content.type)
     {
         case ChatMessageContent::Type::Text:
             block["type"] = "text";
-            block["text"] = content.text;
+            block["text"] = std::move(content.text);
             break;
         case ChatMessageContent::Type::Image:
             block["type"] = "image_url";
-            if (!content.image_url.empty()) block["image_url"] = json{{"url", content.image_url}};
+            if (!content.image_url.empty())
+                block["image_url"]["url"] = std::move(content.image_url);
             break;
     }
     return block;
 }
 
-json message_to_json(const ChatMessage& message)
+json message_to_json(ChatMessage& message)
 {
     json result;
     result["role"] = message.role;
@@ -52,12 +53,12 @@ json message_to_json(const ChatMessage& message)
         message.content.front().type == ChatMessageContent::Type::Text &&
         message.tool_calls.empty())
     {
-        result["content"] = message.content.front().text;
+        result["content"] = std::move(message.content.front().text);
     }
     else if (!message.content.empty())
     {
         json content_array = json::array();
-        for (const auto& block : message.content)
+        for (auto& block : message.content)
         {
             content_array.push_back(message_content_to_json(block));
         }
@@ -67,12 +68,12 @@ json message_to_json(const ChatMessage& message)
     if (!message.tool_calls.empty())
     {
         json tool_calls = json::array();
-        for (const auto& call : message.tool_calls)
+        for (auto& call : message.tool_calls)
         {
             json tool_call = json::object();
             if (!call.id.empty()) tool_call["id"] = call.id;
             if (!call.type.empty()) tool_call["type"] = call.type;
-            if (!call.function.is_null()) tool_call["function"] = call.function;
+            if (!call.function.is_null()) tool_call["function"] = std::move(call.function);
             tool_calls.push_back(std::move(tool_call));
         }
         result["tool_calls"] = std::move(tool_calls);
@@ -84,18 +85,18 @@ json message_to_json(const ChatMessage& message)
         result["content"] = nullptr;
     }
     // 额外字段（如 reasoning_content）：直接合并，避免 HTTP 层再 parse/dump 整个请求体。
-    for (const auto& [key, value] : message.extra.items()) result[key] = value;
+    for (auto& [key, value] : message.extra.items()) result[key] = std::move(value);
 
     return result;
 }
 
-json build_chat_request_body(const ChatCompletionRequest& request, bool stream)
+json build_chat_request_body(ChatCompletionRequest request, bool stream)
 {
     json body;
     body["model"] = request.model;
 
     json messages = json::array();
-    for (const auto& message : request.messages)
+    for (auto& message : request.messages)
     {
         messages.push_back(message_to_json(message));
     }
@@ -253,11 +254,12 @@ HttpResponse OpenAIClient::perform_request(const std::string& method, const std:
     }
 }
 
-void ChatCompletionsResource::stream(const ChatCompletionRequest& request,
+void ChatCompletionsResource::stream(ChatCompletionRequest request,
                                      const std::function<bool(const ServerSentEvent&)>& on_event,
                                      const RequestOptions& options) const
 {
-    json body = build_chat_request_body(request, true);
+    // 将临时请求的正文移入 JSON，序列化后立即释放 JSON 树。
+    auto body = build_chat_request_body(std::move(request), true).dump();
 
     RequestOptions request_options = options;
     request_options.headers["Accept"] = "text/event-stream";
@@ -282,7 +284,7 @@ void ChatCompletionsResource::stream(const ChatCompletionRequest& request,
         if (!stopped) dispatch(parser.feed(data, size));
     };
 
-    client_.perform_request("POST", kChatCompletionsPath, body.dump(), request_options);
+    client_.perform_request("POST", kChatCompletionsPath, std::move(body), request_options);
 
     if (!stopped) dispatch(parser.finalize());
 }

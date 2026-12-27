@@ -29,7 +29,7 @@ printf '%s' '{"model":"classroom","stream":true,"messages":[{"role":"user","cont
 
 **JSON** 是一种文本数据表示。花括号表示按名字查字段的对象，方括号表示有顺序的数组，双引号包住字符串。还可表示数值、`true`、`false` 和 `null`。C++ 中 `using Json = nlohmann::json` 给库类型取短名。`dump()` 生成文本，`Json::parse` 从文本读回值。对网络输入先用 `contains`、`is_array`、`is_string` 等判断，再访问并提取具体类型。
 
-请求还会按模型能力转换。`transform_messages` 处理历史里缺少的工具结果和不支持的图片，`convert_messages` 处理角色及工具调用 ID，模型配置决定思考参数怎样映射。程序内部的 `Role::ToolResult` 在这里变成线上字段 `"role":"tool"`。
+请求还会按模型能力转换。`convert_messages` 一次遍历历史，转换角色和工具调用 ID，补齐缺少的工具结果，为不支持图片的模型生成占位文本。模型配置决定思考参数怎样映射。程序内部的 `Role::ToolResult` 在这里变成线上字段 `"role":"tool"`。
 
 ## 响应什么时候读完
 
