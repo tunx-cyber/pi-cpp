@@ -90,7 +90,7 @@ REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /im
 - 自动获取模型失败时，REPL 会保留待发消息，可用 `/model` 重试或用 `/model <id>` 指定模型。
 - 端点只返回模型 id：`deepseek-*` 等远端 id 会自动继承同族模型的能力（reasoning / thinking 映射 / 上下文窗口），因此 `/thinking` 对这类模型仍可用（off/high/xhigh）
 - `/cost` 显示当前会话、最近一次调用与进程累计的 input / output / cacheRead / cacheWrite / total token 数。单价无法确定，因此只记录 token，不显示金额
-- `/context` 显示当前上下文的 token 估算（字符数/4，图片按 4800）与模型上限占用百分比
+- `/context` 显示上下文用量与模型上限占比。以最近有效的模型用量为基准，新增消息按 UTF-8 文本每 4 字节约 1 token、每张图片约 1200 tokens 估算。没有有效用量时逐条估算
 - `/compact` 手动压缩上下文（worker 线程执行，压缩期间 Esc 可取消）；**不再自动压缩**，长会话由 `/context` 观察、需要时手动压缩
 - 启动默认**新会话**；`--resume [id]` 或 `/resume` 恢复历史，恢复后会回放完整对话
 - 主题：`PI_THEME=default|mono`（或 `NO_COLOR=1` 强制无颜色）

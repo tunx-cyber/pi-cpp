@@ -1,7 +1,5 @@
 #include "pi/harness/compaction.h"
 
-#include <cmath>
-
 #include <utility>
 
 #include "pi/ai/json_util.h"
@@ -11,25 +9,6 @@ namespace pi
 
 namespace
 {
-
-constexpr int64_t kEstimatedImageChars = 4800;
-
-int64_t estimate_text_and_image_chars(const std::vector<ContentBlock>& content)
-{
-    int64_t chars = 0;
-    for (const auto& block : content)
-    {
-        if (block.type == BlockType::Text)
-        {
-            chars += static_cast<int64_t>(block.text.size());
-        }
-        else if (block.type == BlockType::Image)
-        {
-            chars += kEstimatedImageChars;
-        }
-    }
-    return chars;
-}
 
 bool is_cut_point_entry(const SessionTreeEntry& entry)
 {
@@ -59,15 +38,25 @@ int find_turn_start_index(const std::vector<SessionTreeEntry>& entries, int entr
     return -1;
 }
 
-std::optional<Usage> get_assistant_usage(const AgentMessage& message)
+// 从最新消息向前累计。服务端用量已包含该轮之前的消息，遇到有效值即可停止。
+bool include_in_estimate(ContextUsageEstimate& result, const AgentMessage& message, int index)
 {
     if (message.role == Role::Assistant &&
         (message.stopReason == StopReason::Stop || message.stopReason == StopReason::Length ||
          message.stopReason == StopReason::ToolUse))
     {
-        return message.usage;
+        const auto tokens = calculate_context_tokens(message.usage);
+        if (tokens > 0)
+        {
+            result.usageTokens = tokens;
+            result.lastUsageIndex = index;
+            result.tokens = tokens + result.trailingTokens;
+            return true;
+        }
     }
-    return std::nullopt;
+    result.trailingTokens += estimate_tokens(message);
+    result.tokens = result.trailingTokens;
+    return false;
 }
 
 }  // namespace
@@ -80,77 +69,37 @@ int64_t calculate_context_tokens(const Usage& usage)
 
 int64_t estimate_tokens(const AgentMessage& message)
 {
-    int64_t chars = 0;
-    switch (message.role)
+    int64_t bytes = 0;
+    int64_t image_tokens = 0;
+    for (const auto& block : message.content)
     {
-        case Role::User:
-            return static_cast<int64_t>(
-                std::ceil(estimate_text_and_image_chars(message.content) / 4.0));
-        case Role::Assistant:
+        switch (block.type)
         {
-            for (const auto& block : message.content)
-            {
-                if (block.type == BlockType::Text)
-                {
-                    chars += static_cast<int64_t>(block.text.size());
-                }
-                else if (block.type == BlockType::Thinking)
-                {
-                    chars += static_cast<int64_t>(block.thinking.size());
-                }
-                else if (block.type == BlockType::ToolCall)
-                {
-                    chars += static_cast<int64_t>(block.name.size()) +
-                             static_cast<int64_t>(safe_json_stringify(block.arguments).size());
-                }
-            }
-            return static_cast<int64_t>(std::ceil(chars / 4.0));
+            case BlockType::Text:
+                bytes += static_cast<int64_t>(block.text.size());
+                break;
+            case BlockType::Image:
+                image_tokens += kEstimatedImageTokens;
+                break;
+            case BlockType::Thinking:
+                bytes += static_cast<int64_t>(block.thinking.size());
+                break;
+            case BlockType::ToolCall:
+                bytes += static_cast<int64_t>(block.name.size()) +
+                         static_cast<int64_t>(safe_json_stringify(block.arguments).size());
+                break;
         }
-        case Role::ToolResult:
-            return static_cast<int64_t>(
-                std::ceil(estimate_text_and_image_chars(message.content) / 4.0));
     }
-    return 0;
+    return image_tokens + (bytes + kEstimatedBytesPerToken - 1) / kEstimatedBytesPerToken;
 }
 
 ContextUsageEstimate estimate_context_tokens(const std::vector<AgentMessage>& messages)
 {
-    int usage_index = -1;
-    Usage usage;
+    ContextUsageEstimate result;
     for (int i = static_cast<int>(messages.size()) - 1; i >= 0; --i)
     {
-        const auto maybe_usage = get_assistant_usage(messages[i]);
-        if (maybe_usage.has_value())
-        {
-            usage = *maybe_usage;
-            usage_index = i;
-            break;
-        }
+        if (include_in_estimate(result, messages[i], i)) break;
     }
-
-    if (usage_index < 0)
-    {
-        int64_t estimated = 0;
-        for (const auto& message : messages) estimated += estimate_tokens(message);
-        ContextUsageEstimate result;
-        result.tokens = estimated;
-        result.usageTokens = 0;
-        result.trailingTokens = estimated;
-        result.lastUsageIndex = -1;
-        return result;
-    }
-
-    const int64_t usage_tokens = calculate_context_tokens(usage);
-    int64_t trailing = 0;
-    for (int i = usage_index + 1; i < static_cast<int>(messages.size()); ++i)
-    {
-        trailing += estimate_tokens(messages[i]);
-    }
-    ContextUsageEstimate result;
-    result.tokens = usage_tokens + trailing;
-    result.usageTokens = usage_tokens;
-    result.trailingTokens = trailing;
-    result.lastUsageIndex = usage_index;
     return result;
 }
 
@@ -268,25 +217,19 @@ Result<std::optional<CompactionPreparation>, CompactionError> prepare_compaction
     }
     const int boundary_end = static_cast<int>(pathEntries.size());
 
-    // tokensBefore：从 build_context 等价重放的消息估算
-    int64_t tokens_before = 0;
+    // 与 build_context 一样只计最近一次摘要和保留的消息，无须复制整个分支。
+    ContextUsageEstimate estimate;
+    for (int i = boundary_end - 1; i >= boundary_start; --i)
     {
-        std::vector<AgentMessage> context_messages;
-        const SessionTreeEntry* compaction_entry = nullptr;
-        for (const auto& entry : pathEntries)
-        {
-            if (entry.type == SessionTreeEntry::Type::Compaction) compaction_entry = &entry;
-        }
-        bool found_first_kept = compaction_entry == nullptr;
-        for (const auto& entry : pathEntries)
-        {
-            if (compaction_entry && entry.id == compaction_entry->firstKeptEntryId)
-                found_first_kept = true;
-            if (!found_first_kept) continue;
-            const auto message = get_message_from_entry(entry, false);
-            if (message) context_messages.push_back(*message);
-        }
-        tokens_before = estimate_context_tokens(context_messages).tokens;
+        const auto& entry = pathEntries[i];
+        if (entry.type == SessionTreeEntry::Type::Message &&
+            include_in_estimate(estimate, entry.message, i))
+            break;
+    }
+    if (estimate.lastUsageIndex < 0 && prev_compaction_index >= 0)
+    {
+        const auto summary = get_message_from_entry(pathEntries[prev_compaction_index], false);
+        estimate.tokens += estimate_tokens(*summary);
     }
 
     const auto cut_point =
@@ -305,16 +248,16 @@ Result<std::optional<CompactionPreparation>, CompactionError> prepare_compaction
     std::vector<AgentMessage> messages_to_summarize;
     for (int i = boundary_start; i < history_end; ++i)
     {
-        const auto message = get_message_from_entry(pathEntries[i], true);
-        if (message) messages_to_summarize.push_back(*message);
+        if (pathEntries[i].type == SessionTreeEntry::Type::Message)
+            messages_to_summarize.push_back(pathEntries[i].message);
     }
     std::vector<AgentMessage> turn_prefix_messages;
     if (cut_point.isSplitTurn)
     {
         for (int i = cut_point.turnStartIndex; i < cut_point.firstKeptEntryIndex; ++i)
         {
-            const auto message = get_message_from_entry(pathEntries[i], true);
-            if (message) turn_prefix_messages.push_back(*message);
+            if (pathEntries[i].type == SessionTreeEntry::Type::Message)
+                turn_prefix_messages.push_back(pathEntries[i].message);
         }
     }
 
@@ -357,7 +300,7 @@ Result<std::optional<CompactionPreparation>, CompactionError> prepare_compaction
     preparation.messagesToSummarize = std::move(messages_to_summarize);
     preparation.turnPrefixMessages = std::move(turn_prefix_messages);
     preparation.isSplitTurn = cut_point.isSplitTurn;
-    preparation.tokensBefore = tokens_before;
+    preparation.tokensBefore = estimate.tokens;
     preparation.previousSummary = previous_summary;
     preparation.fileOps = std::move(file_ops);
     preparation.settings = settings;

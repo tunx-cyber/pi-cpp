@@ -168,6 +168,9 @@ def check_discovery(expect, resize, server):
     expect("模型：model-first")
     expect("used-model-first")
     expect("[model=model-first]")
+    # Missing server usage falls back to two UTF-8 byte estimates, 3 + 4.
+    expect("上下文估算：7 tokens（2 条消息）", b"/context\r")
+    expect("每张图片约 1200 tokens")
     expect("model → model-second", b"\x10")  # Ctrl+P reuses the startup response.
 
 

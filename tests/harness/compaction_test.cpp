@@ -25,7 +25,6 @@ std::string long_text(int length) { return std::string(length, 'x'); }
 TEST(CompactionTest, EstimateTokensUserMessage)
 {
     AgentMessage message = Message::user(long_text(100));
-    // chars/4 → 25
     EXPECT_EQ(estimate_tokens(message), 25);
 }
 
@@ -37,8 +36,12 @@ TEST(CompactionTest, EstimateTokensImageBlock)
     image.type = BlockType::Image;
     image.data = "AAAA";
     message.content.push_back(image);
-    // 4800 图 + 0 文本 → 1200
     EXPECT_EQ(estimate_tokens(message), 1200);
+    message.content.push_back(pi_test::text_block("你好"));
+    EXPECT_EQ(estimate_tokens(message), 1202);
+    message.role = Role::ToolResult;
+    message.content.push_back(image);
+    EXPECT_EQ(estimate_tokens(message), 2402);
 }
 
 TEST(CompactionTest, EstimateContextTokensUsesLastAssistantUsage)
@@ -64,6 +67,28 @@ TEST(CompactionTest, EstimateContextTokensUsesLastAssistantUsage)
     EXPECT_EQ(estimate.usageTokens, 160);
     EXPECT_EQ(estimate.trailingTokens, 10);
     EXPECT_EQ(estimate.lastUsageIndex, 1);
+}
+
+TEST(CompactionTest, ZeroUsageFallsBackToMessageSizesOrEarlierUsage)
+{
+    auto reply = pi_test::make_assistant_message({pi_test::text_block("ok")}, StopReason::Stop);
+    std::vector<AgentMessage> messages{Message::user("你好"), reply};
+    const auto local = estimate_context_tokens(messages);
+    EXPECT_EQ(local.lastUsageIndex, -1);
+    EXPECT_EQ(local.tokens, 3);
+    EXPECT_EQ(local.trailingTokens, 3);
+
+    messages[1].usage.input = 100;
+    messages.push_back(Message::user("next"));
+    messages.push_back(reply);
+    reply.stopReason = StopReason::Error;
+    reply.usage.totalTokens = 555;
+    messages.push_back(reply);
+    const auto mixed = estimate_context_tokens(messages);
+    EXPECT_EQ(mixed.lastUsageIndex, 1);
+    EXPECT_EQ(mixed.usageTokens, 100);
+    EXPECT_EQ(mixed.trailingTokens, 3);
+    EXPECT_EQ(mixed.tokens, 103);
 }
 
 TEST(CompactionTest, FindCutPointKeepsRecentTokens)

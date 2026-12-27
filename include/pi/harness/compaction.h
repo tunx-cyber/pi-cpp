@@ -79,7 +79,10 @@ inline CompactionSettings default_compaction_settings()
 /** 从 provider usage 计算上下文 token（镜像 calculateContextTokens）。 */
 int64_t calculate_context_tokens(const Usage& usage);
 
-/** 单条消息 token 估算（chars/4，图片 4800；镜像 estimateTokens）。 */
+inline constexpr int64_t kEstimatedBytesPerToken = 4;
+inline constexpr int64_t kEstimatedImageTokens = 1200;
+
+/** 按 UTF-8 字节数估算单条消息，文本向上取整，图片按张计算。 */
 int64_t estimate_tokens(const AgentMessage& message);
 
 struct ContextUsageEstimate
@@ -90,7 +93,7 @@ struct ContextUsageEstimate
     int lastUsageIndex = -1;
 };
 
-/** 估算消息列表上下文 token（使用最近的 assistant usage）。 */
+/** 估算消息列表上下文 token（使用最近一次有效的 assistant usage）。 */
 ContextUsageEstimate estimate_context_tokens(const std::vector<AgentMessage>& messages);
 
 struct CutPointResult

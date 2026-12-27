@@ -391,7 +391,7 @@ void Repl::handle_command(const std::string& line)
                   << messages->size() << " 条消息）" << std::endl;
         if (estimate.usageTokens > 0)
         {
-            std::cout << "  最近一次调用 " << format_token_count(estimate.usageTokens)
+            std::cout << "  最近一次有效用量 " << format_token_count(estimate.usageTokens)
                       << " + 之后新增 " << format_token_count(estimate.trailingTokens) << std::endl;
         }
         if (model.contextWindow > 0)
@@ -400,7 +400,8 @@ void Repl::handle_command(const std::string& line)
             std::cout << "  模型上限 " << format_token_count(model.contextWindow) << "（占用 "
                       << percent << "%）" << std::endl;
         }
-        std::cout << "  估算口径：字符数/4，图片按 4800 tokens（不是精确计数）" << std::endl;
+        std::cout << "  UTF-8 文本每 " << kEstimatedBytesPerToken << " 字节约 1 token，每张图片约 "
+                  << kEstimatedImageTokens << " tokens" << std::endl;
         return;
     }
     if (name == "memory")

@@ -219,7 +219,7 @@ JSONL 格式（pi 兼容 version-3）：
 
 `compaction.cpp` 估算 token、选择保留边界并收集文件操作。`compaction_summary.cpp` 格式化对话、调用模型并组装摘要与文件列表。
 
-- `estimate_tokens` 累加文本、思考内容、工具名和参数 JSON 的字节数，每张图片加 4800，再将每条消息的合计值除以 4 并向上取整。单张图片约为 1200 tokens。`estimate_context_tokens` 用最近一条成功的助手消息的 usage 作基准，加上后续消息估算。没有这样的消息时逐条估算。
+- `estimate_tokens` 累加文本、思考内容、工具名和参数 JSON 的 UTF-8 字节数，每条消息除以 4 并向上取整，每张图片另加 1200 tokens。`estimate_context_tokens` 从最新消息向前估算，遇到成功助手消息的非零用量就把它加到估算值中并停止。未返回用量或全为零时逐条估算。
 - 只保留**手动** `/compact`：不再有自动压缩判定与 `compaction.enabled` 配置（旧文件中的 `enabled` 键被忽略）；`reserveTokens`（默认 16384）与 `keepRecentTokens`（默认 20000）只影响切点；
 - `find_cut_point`：从尾部累积到 `keepRecentTokens`，切点取合法边界（user/assistant 消息）；切点前若是 toolResult 等非边界则前移；切点非 user 消息时检测 split-turn（回溯最近的 user 起始）；
 - `prepare_compaction`：跳过上次压缩后的边界、继承上次的 `readFiles/modifiedFiles` details、提取历史中的 read/write/edit 工具参数（路径）；无可摘要消息（如新会话只有 model_change 等条目）时返回空 preparation，调用方报 "Nothing to compact" 而不是对空对话发起 LLM 调用；

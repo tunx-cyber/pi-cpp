@@ -75,9 +75,9 @@ C  parent=A      另一份回答
 | `/context` | 根据历史用量和新增消息估算下次使用的上下文 |
 | `/compact` | 主动请模型总结早期内容，保留近期消息 |
 
-先在 [estimate_context_tokens](../../src/harness/compaction.cpp) 找最近一条正常停止、达到长度限制或要求工具调用的助手消息。以它的 usage 为基准，另加之后新增消息的估算。没有合适的助手消息时逐条估算。实验服务没有发送真实用量，最近一次基准可能为零，看到零也不能推断对话为空。
+[estimate_context_tokens](../../src/harness/compaction.cpp) 从最新一条消息向前查找。遇到正常停止、达到长度限制或要求工具调用的助手消息，且它的用量大于零，就用该值加上后续消息的估算。实验服务没有发送用量，程序会逐条估算全部消息。
 
-**算一遍**　文本估算使用 `std::string::size()` 的字节数，加上适用的图片权重后除以 4，向上取整。只有“你好”的用户消息约为 `ceil(6 / 4) = 2`。图片权重为 4800，单独一张图约为 `4800 / 4 = 1200`。当前 `/context` 提示文字写着每图 4800 tokens，计算过程以 [实现](../../src/harness/compaction.cpp) 和 [EstimateTokensImageBlock 测试](../../tests/harness/compaction_test.cpp) 为准。这是粗估，实际用量由模型端给出。
+**算一遍**　每条消息的文本按 `std::string::size()` 统计 UTF-8 字节数，除以 4 后向上取整，每张图片另加约 1200 tokens。“你好”占 6 字节，附上一张图片后约为 `ceil(6 / 4) + 1200 = 1202`。可对照 [EstimateTokensImageBlock 测试](../../tests/harness/compaction_test.cpp)。这是粗估，实际用量由模型端给出。
 
 手动压缩按下面的过程执行。
 
