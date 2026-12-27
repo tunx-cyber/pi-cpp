@@ -61,6 +61,31 @@ TEST_F(WorkspaceToolsTest, RegistersDefaultToolsInOrder)
                                                "ls", "web_fetch", "web_search"}));
 }
 
+TEST_F(WorkspaceToolsTest, ReadStopsAtRequestedLinesAndMarksOnlyOmittedContent)
+{
+    const Json args = {{"path", "note"}, {"maxLines", 1}};
+    std::ofstream(root / "note") << "first\nsecond\n";
+    EXPECT_EQ(run("read", args), "first\n[... truncated]");
+    std::ofstream(root / "note") << "first\n";
+    EXPECT_EQ(run("read", args), "first\n");
+    std::ofstream(root / "note") << "first";
+    EXPECT_EQ(run("read", args), "first\n");
+    std::ofstream(root / "note") << "";
+    EXPECT_EQ(run("read", args), "(empty file)");
+    const std::string full_chunk = std::string(8191, 'x') + "\n";
+    std::ofstream(root / "note") << full_chunk << "more";
+    EXPECT_EQ(run("read", args), full_chunk + "[... truncated]");
+}
+
+TEST_F(WorkspaceToolsTest, ReadBoundsSingleLongLineWithoutSplittingUtf8)
+{
+    const std::string prefix(256 * 1024 - 2, 'x');
+    std::ofstream(root / "note") << prefix << "你好" << std::string(1024 * 1024, 'y');
+    const auto text = run("read", {{"path", "note"}});
+    EXPECT_EQ(text, prefix + "\n[... truncated]");
+    EXPECT_NO_THROW((void)Json(text).dump());
+}
+
 TEST_F(WorkspaceToolsTest, BuildDirectoryUsesProjectRootWorkspace)
 {
     EXPECT_EQ(run("read", {{"path", "CMakeLists.txt"}}), "project(test)\n");

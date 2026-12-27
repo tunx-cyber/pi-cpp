@@ -24,6 +24,49 @@ std::string read_file_text(const std::string& path)
     return buffer.str();
 }
 
+std::string read_preview(std::ifstream& file, int max_lines,
+                         const std::shared_ptr<std::atomic<bool>>& signal)
+{
+    // 直接按块读取。即使整个文件只有一行，也不让 getline 分配整行的内存。
+    constexpr size_t kMaxBytes = 256 * 1024;
+    char buffer[8192];
+    std::string out;
+    int lines = 0;
+    while (out.size() < kMaxBytes && lines < max_lines)
+    {
+        if (signal && signal->load()) return "Error: read aborted";
+        file.read(buffer, std::min(sizeof(buffer), kMaxBytes - out.size()));
+        if (file.bad()) return "Error: failed to read file";
+        const auto count = static_cast<size_t>(file.gcount());
+        if (count == 0) break;
+        size_t end = 0;
+        while (end < count && lines < max_lines)
+        {
+            if (buffer[end++] == '\n') ++lines;
+        }
+        out.append(buffer, end);
+        if (end < count) return out + "[... truncated]";
+        if (file.eof()) break;
+    }
+    if (out.empty()) return "(empty file)";
+    const int next = file.peek();
+    if (next != std::char_traits<char>::eof())
+    {
+        // 截断点落在 UTF-8 续字节上时，回退到上一个完整字符的末尾。
+        if (out.size() == kMaxBytes && (next & 0xc0) == 0x80)
+        {
+            size_t cut = out.size() - 1;
+            while (cut > 0 && (out[cut] & 0xc0) == 0x80) --cut;
+            out.resize(cut);
+        }
+        if (!out.empty() && out.back() != '\n') out += '\n';
+        out += "[... truncated]";
+    }
+    else if (out.back() != '\n')
+        out += '\n';
+    return out;
+}
+
 std::string join_lines(const std::vector<std::string>& lines, size_t maxLines)
 {
     std::string out;
@@ -43,7 +86,7 @@ std::string join_lines(const std::vector<std::string>& lines, size_t maxLines)
 AgentTool make_read_tool(const ToolWorkspace& workspace)
 {
     return make_text_tool(
-        "read", "Read a text file from disk. Returns the file content.",
+        "read", "Read a text file from disk (up to 256 KiB, default 2000 lines).",
         Json{{"type", "object"},
              {"properties", Json{{"path", Json{{"type", "string"},
                                                {"description", "Absolute or cwd-relative path"}}},
@@ -60,19 +103,9 @@ AgentTool make_read_tool(const ToolWorkspace& workspace)
             {
                 return "Error: file not found: " + path;
             }
-            std::ifstream file(path);
-            std::vector<std::string> lines;
-            std::string line;
-            while (std::getline(file, line))
-            {
-                // 长文件读取响应 abort（Ctrl+C/Esc）
-                if (signal && signal->load()) break;
-                lines.push_back(line);
-                if (lines.size() >= 100000) break;
-            }
-            const int max_lines = args.contains("maxLines") ? args["maxLines"].get<int>() : 2000;
-            std::string content = join_lines(lines, static_cast<size_t>(std::max(1, max_lines)));
-            return content.empty() ? "(empty file)" : content;
+            std::ifstream file(path, std::ios::binary);
+            if (!file) return "Error: cannot read " + path;
+            return read_preview(file, std::clamp(args.value("maxLines", 2000), 1, 100000), signal);
         });
 }
 
