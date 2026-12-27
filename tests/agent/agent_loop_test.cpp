@@ -386,6 +386,58 @@ TEST(AgentLoopTest, ShouldStopAfterTurnExitsEarly)
 
 // ---------- Agent API ----------
 
+TEST(AgentTest, ReadOnlySnapshotsSurviveToolsResetAndReplacement)
+{
+    auto transport = std::make_shared<ScriptedTransport>();
+    transport->add_turn(tool_turn({tool_call_block("call", "bash", Json{{"command", "ls"}})}));
+    transport->add_turn(text_turn("done"));
+    AgentOptions options;
+    options.transport = transport;
+    options.tools = {make_tool("bash")};
+    options.messages = {Message::user("history")};
+    Agent agent(std::move(options));
+
+    const auto before = agent.message_snapshot();
+    EXPECT_EQ(before, agent.message_snapshot());
+    agent.prompt("go");
+    ASSERT_EQ(transport->received_messages().size(), 2u);
+    const auto& first = transport->received_messages()[0];
+    const auto& second = transport->received_messages()[1];
+    ASSERT_EQ(first.size(), 2u);
+    EXPECT_EQ(first[0].text_content(), "history");
+    EXPECT_EQ(first[1].text_content(), "go");
+    ASSERT_EQ(second.size(), 4u);
+    EXPECT_EQ(second[2].role, Role::Assistant);
+    EXPECT_EQ(second[3].toolCallId, "call");
+
+    const auto after = agent.message_snapshot();
+    agent.reset();
+    EXPECT_TRUE(agent.message_snapshot()->empty());
+    agent.set_messages({Message::user("replacement")});
+    EXPECT_EQ(agent.messages().front().text_content(), "replacement");
+    ASSERT_EQ(before->size(), 1u);
+    EXPECT_EQ(before->front().text_content(), "history");
+    ASSERT_EQ(after->size(), 5u);
+    EXPECT_EQ(after->back().text_content(), "done");
+}
+
+TEST(AgentTest, StopHookReceivesCompleteContextIncludingHistory)
+{
+    AgentOptions options;
+    options.transport = std::make_shared<ScriptedTransport>();
+    options.messages = {Message::user("previous")};
+    size_t observed = 0;
+    options.shouldStopAfterTurn = [&](const ShouldStopAfterTurnContext& stop)
+    {
+        observed = stop.context->messages.size();
+        EXPECT_EQ(stop.context->messages.front().text_content(), "previous");
+        return true;
+    };
+    Agent agent(std::move(options));
+    agent.prompt("next");
+    EXPECT_EQ(observed, 3u);
+}
+
 TEST(AgentTest, PromptThrowsWhenBusy)
 {
     auto transport = std::make_shared<ScriptedTransport>();

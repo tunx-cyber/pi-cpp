@@ -46,6 +46,8 @@ class Agent
     /** 订阅事件；返回取消函数。监听器异常会报告为运行失败；失败通知再次抛异常时向调用者传播。 */
     std::function<void()> subscribe(AgentEventListener listener);
 
+    /** 只读快照。后续追加、清空或切换会话不会改变已取得的消息。 */
+    MessageSnapshot message_snapshot() const;
     std::vector<AgentMessage> messages() const;
     std::string system_prompt() const;
     ModelInfo model() const;
@@ -83,7 +85,7 @@ class Agent
     ModelInfo model_;
     ThinkingLevel thinking_level_ = ThinkingLevel::Off;
     std::vector<AgentTool> tools_;
-    std::vector<AgentMessage> messages_;
+    std::shared_ptr<std::vector<AgentMessage>> messages_;
     PendingMessageQueue steering_queue_;
     std::vector<AgentEventListener> listeners_;
 

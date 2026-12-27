@@ -35,9 +35,6 @@ Message stream_assistant_response(AgentContext& context, AgentLoopConfig& config
         return failure;
     }
 
-    // Role 只有 user/assistant/toolResult 三种，无需再过滤拷贝：直接引用 context
-    const std::vector<AgentMessage>& llm_messages = context.messages;
-
     std::optional<std::string> api_key;
     if (config.getApiKey)
     {
@@ -68,10 +65,10 @@ Message stream_assistant_response(AgentContext& context, AgentLoopConfig& config
 
     Message final_message;
     bool added_partial = false;
-    bool message_done = false;
+    auto history = config.getMessageSnapshot ? config.getMessageSnapshot() : nullptr;
 
     config.transport->stream_chat(
-        config.model, llm_messages, opts,
+        config.model, history ? *history : context.messages, opts,
         [&](const StreamEvent& event)
         {
             switch (event.type)
@@ -124,14 +121,6 @@ Message stream_assistant_response(AgentContext& context, AgentLoopConfig& config
                 case StreamEvent::Type::Done:
                 case StreamEvent::Type::Error:
                     final_message = event.message;
-                    if (added_partial)
-                    {
-                        if (!context.messages.empty()) context.messages.back() = final_message;
-                    }
-                    else
-                    {
-                        context.messages.push_back(final_message);
-                    }
                     if (!added_partial)
                     {
                         AgentEvent agent_event;
@@ -139,33 +128,21 @@ Message stream_assistant_response(AgentContext& context, AgentLoopConfig& config
                         agent_event.message = final_message;
                         emit(agent_event);
                     }
-                    {
-                        AgentEvent agent_event;
-                        agent_event.type = AgentEvent::Type::MessageEnd;
-                        agent_event.message = final_message;
-                        emit(agent_event);
-                    }
-                    message_done = true;
                     break;
             }
         });
 
-    if (!message_done)
-    {
-        // 传输未发终止事件（不应发生；防御处理）
-        if (added_partial)
-        {
-            if (!context.messages.empty()) context.messages.back() = final_message;
-        }
-        else
-        {
-            context.messages.push_back(final_message);
-        }
-        AgentEvent agent_event;
-        agent_event.type = AgentEvent::Type::MessageEnd;
-        agent_event.message = final_message;
-        emit(agent_event);
-    }
+    // 先归还请求快照，再由 MessageEnd 提交最终回复，避免追加时复制整个历史。
+    // 传输未发终止事件时沿用最后一个完整的块快照。
+    history.reset();
+    if (added_partial && !context.messages.empty())
+        context.messages.back() = final_message;
+    else
+        context.messages.push_back(final_message);
+    AgentEvent end;
+    end.type = AgentEvent::Type::MessageEnd;
+    end.message = final_message;
+    emit(end);
     return final_message;
 }
 

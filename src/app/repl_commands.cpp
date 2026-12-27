@@ -295,7 +295,7 @@ void Repl::handle_command(const std::string& line)
         if (arg.empty())
         {
             session_.resume();
-            std::cout << "已恢复最近会话（" << session_.messages().size() << " 条消息）"
+            std::cout << "已恢复最近会话（" << session_.message_snapshot()->size() << " 条消息）"
                       << std::endl;
             print_conversation();
         }
@@ -313,7 +313,7 @@ void Repl::handle_command(const std::string& line)
             }
             if (ok)
             {
-                std::cout << "已恢复会话（" << session_.messages().size() << " 条消息）"
+                std::cout << "已恢复会话（" << session_.message_snapshot()->size() << " 条消息）"
                           << std::endl;
                 print_conversation();
             }
@@ -384,11 +384,11 @@ void Repl::handle_command(const std::string& line)
     }
     if (name == "context")
     {
-        const auto messages = session_.messages();
-        const auto estimate = estimate_context_tokens(messages);
+        const auto messages = session_.message_snapshot();
+        const auto estimate = estimate_context_tokens(*messages);
         const auto model = session_.model();
         std::cout << "上下文估算：" << format_token_count(estimate.tokens) << " tokens（"
-                  << messages.size() << " 条消息）" << std::endl;
+                  << messages->size() << " 条消息）" << std::endl;
         if (estimate.usageTokens > 0)
         {
             std::cout << "  最近一次调用 " << format_token_count(estimate.usageTokens)

@@ -57,6 +57,7 @@ class AgentHarness
     /** 手动压缩（/compact）：不再有自动压缩，只有用户显式调用时才执行。 */
     bool compact(std::string* errorOut = nullptr);
 
+    MessageSnapshot message_snapshot() const { return agent_.message_snapshot(); }
     std::vector<AgentMessage> messages() const;
     ModelInfo model() const;
     ThinkingLevel thinking_level() const;

@@ -94,11 +94,12 @@ ToolResult run_subagent(const SubagentToolOptions& options, const std::string& p
     run_finished->store(true);
     if (abort_watcher.joinable()) abort_watcher.join();
 
+    const auto snapshot = sub_agent.message_snapshot();
+    const auto& messages = *snapshot;
     if (*turns_used >= options.maxTurns)
     {
         // 轮次上限命中时，只有当最后一轮仍在请求工具（工作被截断）才报错；
         // 若最后一条 assistant 消息是干净的最终回答，则照常返回。
-        const auto& messages = sub_agent.messages();
         bool cut_off = false;
         for (auto it = messages.rbegin(); it != messages.rend(); ++it)
         {
@@ -117,7 +118,6 @@ ToolResult run_subagent(const SubagentToolOptions& options, const std::string& p
 
     // 汇总子 agent 最后一条成功的 assistant 文本
     std::string text;
-    const auto& messages = sub_agent.messages();
     for (auto it = messages.rbegin(); it != messages.rend(); ++it)
     {
         if (it->role == Role::Assistant && it->stopReason != StopReason::Error &&

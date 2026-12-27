@@ -15,6 +15,7 @@ namespace pi
 
 // AgentMessage 与 ai 层 Message 同构（pi 的 custom 消息类型裁剪掉）
 using AgentMessage = Message;
+using MessageSnapshot = std::shared_ptr<const std::vector<AgentMessage>>;
 
 enum class ToolExecutionMode
 {

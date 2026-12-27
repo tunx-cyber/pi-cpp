@@ -22,6 +22,8 @@ struct AgentLoopConfig
     std::function<std::optional<std::string>(const std::string& provider)> getApiKey;
     std::function<bool(const ShouldStopAfterTurnContext&)> shouldStopAfterTurn;
     std::function<std::vector<AgentMessage>()> getSteeringMessages;
+    // 若调用方在 MessageEnd 同步保存历史，可直接提供下一次模型请求的完整只读快照。
+    std::function<MessageSnapshot()> getMessageSnapshot;
 };
 
 /**

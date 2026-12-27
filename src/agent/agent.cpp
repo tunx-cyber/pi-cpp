@@ -12,7 +12,7 @@ Agent::Agent(AgentOptions options)
     : model_(options.model.value_or(ModelInfo{})),
       thinking_level_(options.thinkingLevel),
       tools_(std::move(options.tools)),
-      messages_(std::move(options.messages)),
+      messages_(std::make_shared<std::vector<AgentMessage>>(std::move(options.messages))),
       steering_queue_(),
       transport_(std::move(options.transport)),
       get_api_key_(std::move(options.getApiKey)),
@@ -36,7 +36,9 @@ std::function<void()> Agent::subscribe(AgentEventListener listener)
     return [alive] { alive->store(false); };
 }
 
-std::vector<AgentMessage> Agent::messages() const
+std::vector<AgentMessage> Agent::messages() const { return *message_snapshot(); }
+
+MessageSnapshot Agent::message_snapshot() const
 {
     std::lock_guard<std::mutex> lock(state_mutex_);
     return messages_;
@@ -75,7 +77,7 @@ void Agent::set_tools(std::vector<AgentTool> tools)
 void Agent::set_messages(std::vector<AgentMessage> messages)
 {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    messages_ = std::move(messages);
+    messages_ = std::make_shared<std::vector<AgentMessage>>(std::move(messages));
 }
 
 void Agent::set_system_prompt(std::string prompt)
@@ -129,7 +131,7 @@ void Agent::wait_for_idle()
 void Agent::reset()
 {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    messages_.clear();
+    messages_ = std::make_shared<std::vector<AgentMessage>>();
     steering_queue_.clear();
 }
 
@@ -153,13 +155,17 @@ void Agent::prompt_messages(const std::vector<AgentMessage>& messages)
         [this, prompts = std::move(prompts)](const std::shared_ptr<std::atomic<bool>>& signal)
         {
             AgentContext context;
+            auto config = make_loop_config();
             {
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 context.systemPrompt = system_prompt_;
-                context.messages = messages_;
                 context.tools = tools_;
+                // 停止钩子可以检查完整的可变上下文，其余请求直接借用已提交的历史。
+                if (config.shouldStopAfterTurn)
+                    context.messages = *messages_;
+                else
+                    config.getMessageSnapshot = [this] { return message_snapshot(); };
             }
-            auto config = make_loop_config();
             run_agent_loop(
                 prompts, context, config, [this, &signal](const AgentEvent& event)
                 { process_events(event, signal); }, signal);
@@ -268,7 +274,9 @@ void Agent::process_events(const AgentEvent& event,
         case AgentEvent::Type::MessageEnd:
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
-            messages_.push_back(event.message);
+            if (!messages_.unique())
+                messages_ = std::make_shared<std::vector<AgentMessage>>(*messages_);
+            messages_->push_back(event.message);
             break;
         }
         default:

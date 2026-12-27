@@ -173,6 +173,7 @@ inner loop: 每轮结束 drain steering，非空则继续；否则 agent_end
 
 ### 3.4 Agent 状态机（agent.cpp）
 
+- `message_snapshot()` 返回只读消息快照，普通请求、上下文统计和会话回放共享这份历史。模型请求在 `stream_chat` 返回后释放快照，随后 `MessageEnd` 追加消息。如果仍有读者持有旧快照，追加前先复制。配置了 `shouldStopAfterTurn` 时保留完整的独立上下文供钩子读取。
 - `prompt` 同步阻塞执行（调用线程 = run 线程），busy 时抛 `std::runtime_error`（镜像 TS 的 activeRun 检查）；
 - `abort()` 设置共享 `std::atomic<bool>`，贯穿 transport（HttpClient 中止连接）与工具（execute 收到同一 signal）；
 - 事件只在 run 线程派发；listeners 按订阅顺序同步调用，`subscribe` 返回的取消函数通过 alive 标志生效。

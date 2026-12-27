@@ -65,6 +65,7 @@ class AgentSession
 
     std::vector<SessionMetadata> list_sessions() const;
 
+    MessageSnapshot message_snapshot() const { return harness_.message_snapshot(); }
     std::vector<AgentMessage> messages() const;
     ModelInfo model() const;
     ThinkingLevel thinking_level() const;
