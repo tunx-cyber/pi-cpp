@@ -33,7 +33,7 @@ class Endpoint(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self.reply(b'{"data":[{"id":"model-first"},{"id":"model-second"}]}', "application/json")
+        self.reply(self.server.model_data, "application/json")
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -58,22 +58,21 @@ class Endpoint(BaseHTTPRequestHandler):
             self.send_error(400, "Unexpected user message or tool result")
 
 
-def run_repl(client, directory, server):
-    (directory / ".env").touch()
-    (directory / "CMakeLists.txt").touch()
-    (directory / "note.txt").write_text("local note\n", encoding="utf-8")
+def client_env(directory, server, model):
     env = {k: os.environ[k] for k in ("PATH", "UBSAN_OPTIONS", "ASAN_OPTIONS", "TSAN_OPTIONS")
            if k in os.environ}
     env.update(HOME=str(directory), TERM="xterm", PI_THEME="mono", PI_API_KEY="local-key",
-               PI_MODEL="model-first", PI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
+               PI_MODEL=model, PI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
+    return env
+
+
+def run_repl(client, directory, server, check, model="", args=()):
+    env = client_env(directory, server, model)
     master, tty = pty.openpty()
     pending = bytearray()
 
     def resize(rows, cols):
         fcntl.ioctl(tty, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-
-    def row_at(row):
-        return f"\x1b[{row};1H\x1b[2K"
 
     def expect(text, keys=b""):
         if keys:
@@ -90,40 +89,10 @@ def run_repl(client, directory, server):
     try:
         resize(18, 80)
         original = termios.tcgetattr(tty)
-        with subprocess.Popen([client], cwd=directory, env=env,
+        with subprocess.Popen([client, *args], cwd=directory, env=env,
                               stdin=tty, stdout=tty, stderr=tty) as proc:
             try:
-                expect("\x1b[1;17r")
-                expect(row_at(18) + "[mem ")
-                expect("pi> ")
-                expect("/help", b"/")
-                expect(row_at(18) + "[mem ")
-                expect("pi> /")
-                expect("pi> /model", b"\x1b[B\x1b[A\x1b[B\t")
-                expect("model-second", b"\r")
-                expect(row_at(18) + "[mem ")
-                expect("已取消选择", b"\x1b")
-                expect("model-second", b"/model\r")
-                expect("model → model-second", b"\x1b[B\r")
-                resize(12, 40)
-                expect("\x1b[1;11r")
-                # CSI-u Shift+Enter and Ctrl+J insert newlines. CR submits the prompt.
-                expect(row_at(12) + "third", b"first\x1b[13;2usecond\x1b[106;5uthird")
-                expect("[tool] read ...", b"\r")
-                expect("[tool] read done")
-                expect("x" * 40)
-                expect("\x1b[12;")
-                expect("pi> 写草稿", "写稿\x1b[D草".encode())
-                server.continue_reply.set()
-                expect("\nrepl-ok")
-                expect("[model=model-second]")
-                expect(row_at(12) + "[mem ")
-                expect("pi> 写草稿")
-                # Narrowing the terminal wraps whole Chinese characters above the bottom row.
-                resize(10, 11)
-                expect(row_at(10) + "pi> 写草稿")
-                expect(row_at(9) + "pi> 写草稿", "\x1b[F中".encode())
-                expect(row_at(10) + "中")
+                check(expect, resize, server)
                 expect("\x1b[r", b"\x03")
                 expect("\x1b[<u")
                 if proc.wait(timeout=5) != 0 or termios.tcgetattr(tty) != original:
@@ -136,13 +105,59 @@ def run_repl(client, directory, server):
         os.close(tty)
 
 
+def check_interaction(expect, resize, server):
+    def row_at(row):
+        return f"\x1b[{row};1H\x1b[2K"
+
+    expect("\x1b[1;17r")
+    expect(row_at(18) + "[mem ")
+    expect("pi> ")
+    expect("/help", b"/")
+    expect(row_at(18) + "[mem ")
+    expect("pi> /")
+    expect("pi> /model", b"\x1b[B\x1b[A\x1b[B\t")
+    expect("model-second", b"\r")
+    expect(row_at(18) + "[mem ")
+    expect("已取消选择", b"\x1b")
+    expect("model-second", b"/model\r")
+    expect("model → model-second", b"\x1b[B\r")
+    resize(12, 40)
+    expect("\x1b[1;11r")
+    # CSI-u Shift+Enter and Ctrl+J insert newlines. CR submits the prompt.
+    expect(row_at(12) + "third", b"first\x1b[13;2usecond\x1b[106;5uthird")
+    expect("[tool] read ...", b"\r")
+    expect("[tool] read done")
+    expect("x" * 40)
+    expect("\x1b[12;")
+    expect("pi> 写草稿", "写稿\x1b[D草".encode())
+    server.continue_reply.set()
+    expect("\nrepl-ok")
+    expect("[model=model-second]")
+    expect(row_at(12) + "[mem ")
+    expect("pi> 写草稿")
+    # Narrowing the terminal wraps whole Chinese characters above the bottom row.
+    resize(10, 11)
+    expect(row_at(10) + "pi> 写草稿")
+    expect(row_at(9) + "pi> 写草稿", "\x1b[F中".encode())
+    expect(row_at(10) + "中")
+
+
+def test_startup(client, directory, server):
+    (directory / ".env").touch()
+    (directory / "CMakeLists.txt").touch()
+    (directory / "note.txt").write_text("local note\n", encoding="utf-8")
+
+    run_repl(client, directory, server, check_interaction, "model-first")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="pi-repl-") as tmp, HTTPServer(("127.0.0.1", 0), Endpoint) as server:
         server.continue_reply = threading.Event()
+        server.model_data = b'{"data":[{"id":"model-first"},{"id":"model-second"}]}'
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            run_repl(Path(sys.argv[1]).resolve(), Path(tmp), server)
+            test_startup(Path(sys.argv[1]).resolve(), Path(tmp), server)
         finally:
             server.shutdown()
             worker.join()
