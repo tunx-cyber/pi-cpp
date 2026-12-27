@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace pi
@@ -114,6 +115,23 @@ Result<void, FileError> PosixFileSystem::for_each_line(
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (!callback(line)) break;
     }
+    if (file.bad())
+        return Result<void, FileError>::err_value(
+            make_file_error(FileErrorCode::Unknown, "Failed to read file", resolved));
+    return Result<void, FileError>::ok_value();
+}
+
+Result<void, FileError> PosixFileSystem::truncate_after_lines(const std::string& path, size_t count)
+{
+    // 仅损坏尾行需要二次扫描。按原始字节定位，保留 CRLF 和空白行。
+    const auto resolved = resolve(path);
+    std::ifstream file(resolved, std::ios::binary);
+    for (size_t i = 0; i < count && file.good(); ++i)
+        file.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    const auto offset = file.tellg();
+    if (offset < 0 || ::truncate(resolved.c_str(), static_cast<off_t>(offset)) != 0)
+        return Result<void, FileError>::err_value(
+            make_file_error(FileErrorCode::Unknown, "Failed to truncate file", resolved));
     return Result<void, FileError>::ok_value();
 }
 

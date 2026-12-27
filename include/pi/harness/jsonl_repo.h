@@ -21,7 +21,7 @@ class JsonlSessionRepo
     Result<Session, SessionError> create(const std::string& cwd);
     Result<Session, SessionError> open(const SessionMetadata& metadata);
     Result<std::vector<SessionMetadata>, SessionError> list(
-        const std::optional<std::string>& cwd = std::nullopt) const;
+        const std::optional<std::string>& cwd = std::nullopt, bool includePreview = true) const;
 
    private:
     Result<std::string, SessionError> get_session_dir(const std::string& cwd) const;

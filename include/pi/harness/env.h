@@ -103,6 +103,8 @@ class FileSystem
     /** 逐行流式读取（不把整个文件载入内存）；callback 返回 false 时提前停止。 */
     virtual Result<void, FileError> for_each_line(
         const std::string& path, const std::function<bool(const std::string&)>& callback) = 0;
+    /** 保留前 count 个完整行，用于修复中断的 JSONL 追加。 */
+    virtual Result<void, FileError> truncate_after_lines(const std::string& path, size_t count) = 0;
     virtual Result<void, FileError> write_file(const std::string& path,
                                                const std::string& content) = 0;
     virtual Result<void, FileError> append_file(const std::string& path,
@@ -133,6 +135,7 @@ class PosixFileSystem : public FileSystem
     Result<std::string, FileError> read_text_file(const std::string& path) override;
     Result<void, FileError> for_each_line(
         const std::string& path, const std::function<bool(const std::string&)>& callback) override;
+    Result<void, FileError> truncate_after_lines(const std::string& path, size_t count) override;
     Result<void, FileError> write_file(const std::string& path,
                                        const std::string& content) override;
     Result<void, FileError> append_file(const std::string& path,

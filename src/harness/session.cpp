@@ -4,8 +4,8 @@
 #include <cstdio>
 #include <ctime>
 
+#include <algorithm>
 #include <set>
-#include <sstream>
 
 #include "pi/harness/env.h"
 #include "pi/harness/session_codec.h"
@@ -75,124 +75,109 @@ JsonlSessionStorage& JsonlSessionStorage::operator=(JsonlSessionStorage&& other)
 Result<JsonlSessionStorage, SessionError> JsonlSessionStorage::open(FileSystem& fs,
                                                                     const std::string& path)
 {
-    const auto content = fs.read_text_file(path);
-    if (!content.ok)
-    {
-        return Result<JsonlSessionStorage, SessionError>::err_value(
-            session_error(SessionErrorCode::InvalidSession,
-                          "Failed to read session " + path + ": " + content.error.message));
-    }
-    std::vector<std::string> lines;
-    std::string line;
-    std::istringstream stream(content.value);
-    while (std::getline(stream, line))
-    {
-        if (line.find_first_not_of(" \t\r\n") != std::string::npos) lines.push_back(line);
-    }
-    if (lines.empty())
-    {
-        return Result<JsonlSessionStorage, SessionError>::err_value(
-            session_error(SessionErrorCode::InvalidSession,
-                          "Invalid JSONL session file " + path + ": missing session header"));
-    }
-
-    // header
-    Json header;
-    try
-    {
-        header = Json::parse(lines[0]);
-    }
-    catch (...)
-    {
-        return Result<JsonlSessionStorage, SessionError>::err_value(session_error(
-            SessionErrorCode::InvalidSession,
-            "Invalid JSONL session file " + path + ": first line is not a valid session header"));
-    }
-    // 字段类型错误（如 "version":"3"）会抛 nlohmann 异常：统一转成 SessionError，
-    // 否则坏会话文件会把异常抛到 main，直接终止进程。
-    bool supported_header = false;
-    try
-    {
-        supported_header = header.is_object() && header.value("type", "") == "session" &&
-                           header.value("version", 0) == 3;
-    }
-    catch (const std::exception&)
-    {
-        supported_header = false;
-    }
-    if (!supported_header)
-    {
-        return Result<JsonlSessionStorage, SessionError>::err_value(
-            session_error(SessionErrorCode::InvalidSession,
-                          "Invalid JSONL session file " + path + ": unsupported session header"));
-    }
-
+    using OpenResult = Result<JsonlSessionStorage, SessionError>;
     JsonlSessionStorage storage;
     storage.fs_ = &fs;
     storage.file_path_ = path;
-    storage.metadata_.id = header.value("id", "");
-    storage.metadata_.createdAt = header.value("timestamp", "");
-    storage.metadata_.cwd = header.value("cwd", "");
     storage.metadata_.path = path;
-
-    // 已解析成功的部分（用于尾行损坏时的截断修复）
-    std::string valid_prefix = lines[0] + "\n";
-    for (size_t i = 1; i < lines.size(); ++i)
-    {
-        Json json;
-        try
+    size_t line_number = 0;
+    bool header_seen = false;
+    size_t broken_line = 0;
+    std::optional<SessionError> error;
+    const auto scanned = fs.for_each_line(
+        path,
+        [&](const std::string& line)
         {
-            json = Json::parse(lines[i]);
-        }
-        catch (...)
-        {
-            // 尾行损坏容忍：最后一条非空行不是合法 JSON，多为进程在追加中途被
-            // 强杀（Ctrl+C/SIGKILL）留下的半行。截断到最后一个完整行并写回，
-            // 保证会话可恢复打开；文件中部的损坏仍然拒绝（那才是真正的数据问题）。
-            if (i + 1 == lines.size())
+            ++line_number;
+            if (line.find_first_not_of(" \t\r\n") == std::string::npos) return true;
+            if (broken_line)
             {
-                const auto repaired = fs.write_file(path, valid_prefix);
-                if (!repaired.ok)
-                {
-                    return Result<JsonlSessionStorage, SessionError>::err_value(session_error(
-                        SessionErrorCode::Storage, "Failed to repair truncated session " + path +
-                                                       ": " + repaired.error.message));
-                }
-                break;
+                // 损坏记录后又出现了非空行，不能当成写到一半的尾行。
+                error = session_error(SessionErrorCode::InvalidEntry,
+                                      "Invalid JSONL session file " + path + ": line " +
+                                          std::to_string(broken_line) + " is not valid JSON");
+                return false;
             }
-            return Result<JsonlSessionStorage, SessionError>::err_value(session_error(
-                SessionErrorCode::InvalidEntry, "Invalid JSONL session file " + path + ": line " +
-                                                    std::to_string(i + 1) + " is not valid JSON"));
-        }
-        SessionTreeEntry entry;
-        try
-        {
-            entry = session_entry_from_json(json, path, static_cast<int>(i + 1));
-        }
-        catch (const SessionError& error)
-        {
-            return Result<JsonlSessionStorage, SessionError>::err_value(error);
-        }
-        if (storage.by_id_.find(entry.id) != storage.by_id_.end())
-        {
-            return Result<JsonlSessionStorage, SessionError>::err_value(session_error(
-                SessionErrorCode::InvalidEntry,
-                "Invalid JSONL session file " + path + ": duplicate entry id " + entry.id));
-        }
-        if (!entry.parentId.empty() && storage.by_id_.find(entry.parentId) == storage.by_id_.end())
-        {
-            return Result<JsonlSessionStorage, SessionError>::err_value(session_error(
-                SessionErrorCode::InvalidEntry, "Invalid JSONL session file " + path + ": line " +
-                                                    std::to_string(i + 1) +
-                                                    " references an unknown parent"));
-        }
-        valid_prefix += lines[i] + "\n";
-        storage.entries_.push_back(entry);
-        storage.by_id_[entry.id] = storage.entries_.size() - 1;
-        storage.current_leaf_id_ = entry.id;
-    }
 
-    return Result<JsonlSessionStorage, SessionError>::ok_value(std::move(storage));
+            const auto json = Json::parse(line, nullptr, false);
+            if (!header_seen)
+            {
+                if (!json.is_object() || !json.contains("type") || json["type"] != "session" ||
+                    !json.contains("version") || json["version"] != 3)
+                {
+                    error = session_error(
+                        SessionErrorCode::InvalidSession,
+                        "Invalid JSONL session file " + path + ": unsupported session header");
+                    return false;
+                }
+                try
+                {
+                    storage.metadata_.id = json.value("id", "");
+                    storage.metadata_.createdAt = json.value("timestamp", "");
+                    storage.metadata_.cwd = json.value("cwd", "");
+                }
+                catch (const Json::exception& e)
+                {
+                    error = session_error(SessionErrorCode::InvalidSession,
+                                          "Invalid session header " + path + ": " + e.what());
+                    return false;
+                }
+                header_seen = true;
+                return true;
+            }
+            if (json.is_discarded())
+            {
+                broken_line = line_number;
+                return true;
+            }
+
+            SessionTreeEntry entry;
+            try
+            {
+                entry = session_entry_from_json(json, path, static_cast<int>(line_number));
+            }
+            catch (const SessionError& e)
+            {
+                error = e;
+                return false;
+            }
+            if (!entry.parentId.empty() && !storage.by_id_.count(entry.parentId))
+            {
+                error = session_error(SessionErrorCode::InvalidEntry,
+                                      "Invalid JSONL session file " + path + ": line " +
+                                          std::to_string(line_number) +
+                                          " references an unknown parent");
+                return false;
+            }
+            if (!storage.by_id_.emplace(entry.id, storage.entries_.size()).second)
+            {
+                error = session_error(
+                    SessionErrorCode::InvalidEntry,
+                    "Invalid JSONL session file " + path + ": duplicate entry id " + entry.id);
+                return false;
+            }
+            storage.entries_.push_back(std::move(entry));
+            return true;
+        });
+    if (!scanned.ok)
+        return OpenResult::err_value(
+            session_error(SessionErrorCode::InvalidSession,
+                          "Failed to read session " + path + ": " + scanned.error.message));
+    if (error) return OpenResult::err_value(std::move(*error));
+    if (!header_seen)
+        return OpenResult::err_value(
+            session_error(SessionErrorCode::InvalidSession,
+                          "Invalid JSONL session file " + path + ": missing session header"));
+    if (broken_line)
+    {
+        const auto repaired = fs.truncate_after_lines(path, broken_line - 1);
+        if (!repaired.ok)
+            return OpenResult::err_value(session_error(
+                SessionErrorCode::Storage,
+                "Failed to repair truncated session " + path + ": " + repaired.error.message));
+    }
+    if (!storage.entries_.empty()) storage.current_leaf_id_ = storage.entries_.back().id;
+    return OpenResult::ok_value(std::move(storage));
 }
 
 Result<JsonlSessionStorage, SessionError> JsonlSessionStorage::create(FileSystem& fs,

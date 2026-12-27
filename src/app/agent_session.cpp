@@ -184,7 +184,7 @@ void AgentSession::new_session()
 
 void AgentSession::resume()
 {
-    const auto sessions = repo_.list(cwd_);
+    const auto sessions = repo_.list(cwd_, false);
     if (sessions.ok && !sessions.value.empty())
     {
         std::string error;
@@ -203,7 +203,7 @@ bool AgentSession::resume_by_id(const std::string& id, std::string* errorOut)
         if (errorOut) *errorOut = "会话 id 不能为空";
         return false;
     }
-    const auto sessions = repo_.list(cwd_);
+    const auto sessions = repo_.list(cwd_, false);
     if (!sessions.ok || sessions.value.empty())
     {
         if (errorOut) *errorOut = "没有可恢复的会话（可用 /sessions 查看）";
@@ -240,7 +240,7 @@ bool AgentSession::resume_by_id(const std::string& id, std::string* errorOut)
 
 bool AgentSession::resume_by_index(int index, std::string* errorOut)
 {
-    const auto sessions = repo_.list(cwd_);
+    const auto sessions = repo_.list(cwd_, false);
     if (!sessions.ok || index < 0 || index >= static_cast<int>(sessions.value.size()))
     {
         if (errorOut) *errorOut = "会话序号越界（可用 /sessions 查看）";

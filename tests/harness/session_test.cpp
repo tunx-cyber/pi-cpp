@@ -178,6 +178,66 @@ TEST_F(SessionTest, TruncatedTailLineIsRepairedOnOpen)
     EXPECT_EQ(content.value.find("{\"type\":\"mess"), std::string::npos);
 }
 
+TEST_F(SessionTest, StreamingOpenPreservesRawPrefixAndRejectsInteriorCorruption)
+{
+    const std::string path = root_ + "/partial.jsonl";
+    const std::string prefix =
+        "\r\n{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\r\n"
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\","
+        "\"content\":\"hey\"},\"id\":\"one\",\"timestamp\":\"t\"}\r\n  \n";
+    const std::string damaged = prefix + "{\"type\":\n  \n";
+    ASSERT_TRUE(fs_->write_file(path, damaged + "{}\n").ok);
+    auto failed = JsonlSessionStorage::open(*fs_, path);
+    ASSERT_FALSE(failed.ok);
+    EXPECT_EQ(failed.error.code, SessionErrorCode::InvalidEntry);
+    EXPECT_EQ(fs_->read_text_file(path).value, damaged + "{}\n");
+
+    ASSERT_TRUE(fs_->write_file(path, damaged).ok);
+    auto repaired = JsonlSessionStorage::open(*fs_, path);
+    ASSERT_TRUE(repaired.ok) << repaired.error.message;
+    EXPECT_EQ(repaired.value.get_leaf_id().value, "one");
+    EXPECT_EQ(fs_->read_text_file(path).value, prefix);
+}
+
+TEST_F(SessionTest, ResumeScansOnlyHeadersThenStreamsSelectedFile)
+{
+    struct CountingFs : PosixFileSystem
+    {
+        using PosixFileSystem::PosixFileSystem;
+        size_t lines = 0;
+        Result<std::string, FileError> read_text_file(const std::string&) override
+        {
+            ADD_FAILURE() << "resume should not buffer a complete JSONL file";
+            return {};
+        }
+        Result<void, FileError> for_each_line(
+            const std::string& path,
+            const std::function<bool(const std::string&)>& callback) override
+        {
+            return PosixFileSystem::for_each_line(path,
+                                                  [&](const std::string& line)
+                                                  {
+                                                      ++lines;
+                                                      return callback(line);
+                                                  });
+        }
+    } fs(root_);
+    JsonlSessionRepo repo(fs, root_ + "/sessions");
+    for (int i = 0; i < 2; ++i)
+    {
+        auto created = repo.create(root_);
+        ASSERT_TRUE(created.ok);
+        ASSERT_TRUE(created.value.append_message(Message::user("hello")).ok);
+    }
+    const auto list = repo.list(root_, false);
+    ASSERT_TRUE(list.ok);
+    ASSERT_EQ(list.value.size(), 2u);
+    EXPECT_EQ(fs.lines, 2u);
+    const auto reopened = repo.open(list.value.front());
+    ASSERT_TRUE(reopened.ok) << reopened.error.message;
+    EXPECT_EQ(fs.lines, 4u);
+}
+
 TEST_F(SessionTest, ConcurrentAppendsKeepLinearHistory)
 {
     // 回归：REPL 中 UI 线程（/model 等切换）与 run 线程（消息持久化）会并发追加，

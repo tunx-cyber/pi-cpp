@@ -168,7 +168,7 @@ Result<Session, SessionError> JsonlSessionRepo::open(const SessionMetadata& meta
 }
 
 Result<std::vector<SessionMetadata>, SessionError> JsonlSessionRepo::list(
-    const std::optional<std::string>& cwd) const
+    const std::optional<std::string>& cwd, bool include_preview) const
 {
     std::vector<std::string> dirs;
     if (cwd)
@@ -235,7 +235,7 @@ Result<std::vector<SessionMetadata>, SessionError> JsonlSessionRepo::list(
                 file.path,
                 [&](const std::string& raw)
                 {
-                    if (raw.empty()) return true;
+                    if (raw.find_first_not_of(" \t\r\n") == std::string::npos) return true;
                     if (!header_ok)
                     {
                         try
@@ -253,7 +253,8 @@ Result<std::vector<SessionMetadata>, SessionError> JsonlSessionRepo::list(
                             return false;  // 坏 header：跳过该会话
                         }
                         header_ok = true;
-                        return true;
+                        // /resume 只按文件头选会话，/sessions 才需要统计消息和预览。
+                        return include_preview;
                     }
 
                     // 只读顶层 type 字段，不解析整行（图片行可能有 MB 级 base64）
