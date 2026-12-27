@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include <string>
+#include <string_view>
 
 namespace pi::terminal
 {
@@ -32,7 +33,10 @@ struct KeyEvent
     std::string text;
 };
 
-size_t display_width(const std::string& text);
+size_t next_character(std::string_view text, size_t cursor);
+size_t previous_character(std::string_view text, size_t cursor);
+size_t display_width(std::string_view text);
+std::string clip_line(std::string_view text, size_t columns);
 size_t count_newlines(const std::string& text);
 bool stdin_has_data(int timeout_ms);
 KeyEvent decode_key_event();

@@ -1,12 +1,17 @@
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <iostream>
+#include <string_view>
 
 #include "pi/app/conversation_format.h"
 #include "pi/app/repl.h"
+#include "pi/app/selection.h"
 #include "pi/app/terminal_input.h"
 
 namespace pi
 {
-using terminal::count_newlines;
 using terminal::display_width;
 
 namespace
@@ -16,8 +21,8 @@ constexpr const char* kBanner =
     "pi-cpp — C++ terminal agent (pi 移植版)\n"
     "输入 / 唤起命令菜单（↑/↓ 选择 Tab 补全 Enter 执行）。Enter=提交  "
     "Shift+Enter/Ctrl+J/Option+Enter=换行\n"
-    "/model = 上下键选择模型。流式中：Enter=steer Esc=abort Ctrl+C=退出（确认）"
-    "Ctrl+P=切模型 Ctrl+L=重绘\n";
+    "/model 或 Ctrl+P 切模型，Ctrl+L 重绘。回复中可继续输入，"
+    "Enter=排队发送 Esc=中止 Ctrl+C=退出（确认）\n";
 
 std::string status_text(const AgentSession& session, const ProcessMemoryUsage& memory,
                         const ProcessMemoryUsage& peak_memory)
@@ -34,6 +39,51 @@ std::string status_text(const AgentSession& session, const ProcessMemoryUsage& m
     }
     out += "]";
     return out;
+}
+
+struct InputLayout
+{
+    std::vector<std::string> lines;
+    size_t cursor_row = 0;
+    size_t cursor_col = 0;
+};
+
+InputLayout layout_input(std::string_view text, size_t cursor, const std::string& prefix,
+                         size_t cols)
+{
+    InputLayout input;
+    input.lines.push_back(prefix);
+    size_t col = display_width(prefix);
+    // 显式折行，避免写满终端最后一列后自动滚屏。宽字符不能切在两行之间。
+    for (size_t i = 0; i <= text.size();)
+    {
+        const size_t end = terminal::next_character(text, i);
+        const auto ch = text.substr(i, end - i);
+        const size_t width = display_width(ch);
+        if (ch != "\n" && (col == cols || col + width > cols))
+        {
+            input.lines.emplace_back();
+            col = 0;
+        }
+        if (i == cursor)
+        {
+            input.cursor_row = input.lines.size() - 1;
+            input.cursor_col = std::min(col, cols - 1);
+        }
+        if (i == text.size()) break;
+        if (ch == "\n")
+        {
+            input.lines.emplace_back();
+            col = 0;
+        }
+        else
+        {
+            input.lines.back() += ch;
+            col += width;
+        }
+        i = end;
+    }
+    return input;
 }
 
 }  // namespace
@@ -64,78 +114,124 @@ void Repl::print_conversation()
     std::cout.flush();
 }
 
-void Repl::clear_rendered_area()
+void Repl::focus_output()
 {
-    // 回到渲染区域首行行首：光标当前位于输入区第 rendered_cursor_row_ 行。
-    if (rendered_cursor_row_ > 0) std::cout << "\033[" << rendered_cursor_row_ << "A";
-    std::cout << "\r";
-    // 逐行清除上次渲染的内容（提示行 + 多行输入 + 菜单/选择器）
-    for (int i = 0; i < rendered_lines_; ++i)
+    struct winsize size
     {
-        std::cout << "\033[2K";
-        if (i + 1 < rendered_lines_) std::cout << "\033[1B";
+    };
+    ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+    const size_t rows = size.ws_row ? size.ws_row : 24;
+    const size_t cols = size.ws_col ? size.ws_col : 80;
+    if (rows == terminal_rows_ && cols == terminal_cols_)
+    {
+        std::cout << "\0338";
+        return;
     }
-    std::cout << "\r";
-    if (rendered_lines_ > 1) std::cout << "\033[" << (rendered_lines_ - 1) << "A";
-    std::cout << "\r";
+
+    if (terminal_rows_ != 0)
+    {
+        // 缩放后保存的绝对坐标可能指向旧消息。从当前编辑光标回退，清除旧输入区。
+        size_t above = input_col_ / cols;
+        for (size_t width : rows_above_cursor_) above += width ? (width - 1) / cols + 1 : 1;
+        std::cout << "\r";
+        if (above > 0) std::cout << "\033[" << above << "A";
+        std::cout << "\033[J\033[1A";
+        if (delta_col_ != 0)
+        {
+            delta_col_ = (delta_col_ - 1) % cols + 1;
+            std::cout << "\033[" << std::min(delta_col_ + 1, cols) << "G";
+        }
+        std::cout << "\0337\033[r\0338";
+    }
+    terminal_rows_ = rows;
+    terminal_cols_ = cols;
+    output_rows_ = 0;
 }
 
-void Repl::print_above_prompt(const std::string& text)
+void Repl::reset_scroll_region()
 {
-    clear_rendered_area();
-    rendered_lines_ = 1;
-    rendered_extra_lines_ = 0;
-    rendered_cursor_row_ = 0;
-    std::cout << text << "\n" << std::flush;
+    if (output_rows_ == 0) return;
+    // DECSTBM 会把光标移回左上角，保留原来的输出位置。
+    std::cout << "\0337\033[r\033[" << output_rows_ + 1 << ";1H\033[J\0338";
 }
 
-void Repl::draw_prompt()
+void Repl::draw_prompt(bool redraw)
 {
-    const ProcessMemoryUsage memory = sample_memory();
+    if (!redraw && output_rows_ >= 2)
+    {
+        std::cout << "\0337\033[" << output_rows_ + rows_above_cursor_.size() + 1 << ";"
+                  << input_col_ + 1 << "H" << std::flush;
+        return;
+    }
+    const size_t rows = terminal_rows_;
+    const size_t cols = terminal_cols_;
 
-    // 输入区下方的内容：模型选择器优先，其次是命令菜单（仅空闲且以 / 开头）。
-    std::vector<std::string> extra_lines;
+    std::string prefix = "[mem " + format_process_memory(sample_memory()) + "] pi> ";
+    if (display_width(prefix) + 2 > cols) prefix = cols >= 6 ? "pi> " : "";
+    const auto input =
+        layout_input(line_buffer_, cursor_, styled(theme_, theme_.prompt, prefix), cols);
+
+    // 至少给输出留两行（滚动区域的最小高度）。超长输入只显示光标附近的行。
+    const size_t capacity = rows > 2 ? rows - 2 : 1;
+    const auto visible = selection_window(input.lines.size(), input.cursor_row, capacity);
+    const size_t menu_rows = std::min(capacity - visible.visible, rows / 2);
+    std::vector<std::string> menu;
     if (picker_active_)
-    {
-        extra_lines = picker_lines();
-    }
+        menu = picker_lines(menu_rows);
     else if (command_menu_active())
+        menu = command_menu_lines(menu_rows);
+
+    const size_t height = menu.size() + visible.visible;
+    const bool adjust = output_rows_ != rows - height || output_rows_ < 2;
+    if (adjust)
     {
-        extra_lines = command_menu_lines();
+        reset_scroll_region();
+        // IND 保持列号，只在输出已接近底部时向上滚动，为输入区腾出空间。
+        for (size_t i = 0; i < height; ++i) std::cout << "\033D";
+        std::cout << "\033[" << height << "A";
+        output_rows_ = rows - height;
     }
-    const int extra_count = static_cast<int>(extra_lines.size());
-    const int total_lines = 1 + static_cast<int>(count_newlines(line_buffer_)) + extra_count;
 
-    // 1) 清除上一次渲染的区域，回到提示行行首
-    clear_rendered_area();
+    std::cout << "\0337";
+    if (adjust && output_rows_ >= 2) std::cout << "\033[1;" << output_rows_ << "r";
 
-    // 2) 渲染提示符与输入内容
-    const std::string prompt_text = "[mem " + format_process_memory(memory) + "] pi> ";
-    std::cout << styled(theme_, theme_.prompt, prompt_text) << line_buffer_;
-
-    // 3) 渲染输入区下方的内容（命令菜单 / 模型选择器）
-    for (const auto& line : extra_lines) std::cout << "\r\n\033[2K" << line;
-
-    // 4) 光标定位：按「行 + 显示宽度」回到光标位置（多行输入与全角字符感知）。
-    //    首行还要加上提示符前缀的宽度（\r 回到的是该行第 0 列）。
-    const size_t line_start = [&]
+    size_t row = output_rows_ + 1;
+    const size_t target = row + menu.size() + input.cursor_row - visible.offset;
+    rows_above_cursor_.clear();
+    const auto draw_row = [&](const std::string& line)
     {
-        if (cursor_ == 0) return size_t{0};
-        const size_t pos = line_buffer_.rfind('\n', cursor_ - 1);
-        return pos == std::string::npos ? size_t{0} : pos + 1;
-    }();
-    const size_t col = display_width(line_buffer_.substr(line_start, cursor_ - line_start));
-    const size_t row = count_newlines(line_buffer_.substr(0, cursor_));
-    const int lines_above = total_lines - 1 - static_cast<int>(row);
-    if (lines_above > 0) std::cout << "\033[" << lines_above << "A";
-    std::cout << "\r";
-    const size_t target_col = col + (row == 0 ? display_width(prompt_text) : 0);
-    if (target_col > 0) std::cout << "\033[" << target_col << "C";
+        if (row < target) rows_above_cursor_.push_back(display_width(line));
+        std::cout << "\033[" << row++ << ";1H\033[2K" << line;
+    };
+    for (const auto& line : menu) draw_row(line);
+    for (size_t i = visible.offset; i < visible.offset + visible.visible; ++i)
+        draw_row(input.lines[i]);
+    input_col_ = input.cursor_col;
+    std::cout << "\033[" << target << ";" << input_col_ + 1 << "H" << std::flush;
+}
 
-    rendered_lines_ = total_lines;
-    rendered_extra_lines_ = extra_count;
-    rendered_cursor_row_ = static_cast<int>(row);
-    std::cout.flush();
+void Repl::print_delta(const std::string& text)
+{
+    // 部分终端（如 tmux）恢复光标时丢失“下一字符才换行”的状态。
+    // 上一块恰好写满一行时，显式换行，避免下一块覆盖最右列。
+    if (text.empty()) return;
+    if (delta_col_ == terminal_cols_ && text.front() != '\n' && text.front() != '\r')
+        std::cout << "\r\n";
+    const std::string_view view = text;
+    for (size_t i = 0; i < view.size();)
+    {
+        const size_t end = terminal::next_character(view, i);
+        if (view[i] == '\n' || view[i] == '\r')
+            delta_col_ = 0;
+        else
+        {
+            const size_t width = display_width(view.substr(i, end - i));
+            if (delta_col_ + width > terminal_cols_) delta_col_ = 0;
+            delta_col_ += width;
+        }
+        i = end;
+    }
+    std::cout << text;
 }
 
 void Repl::print_tool_start(const UiEvent& event)

@@ -100,6 +100,7 @@ std::string join_thinking_levels(const std::vector<ThinkingLevel>& levels)
 
 bool Repl::command_menu_active() const
 {
+    if (streaming_) return false;
     const size_t first = line_buffer_.find_first_not_of(" \t");
     return first != std::string::npos && line_buffer_[first] == '/';
 }
@@ -126,14 +127,15 @@ std::vector<CommandEntry> Repl::matching_commands() const
     return matches;
 }
 
-std::vector<std::string> Repl::command_menu_lines() const
+std::vector<std::string> Repl::command_menu_lines(size_t max_rows) const
 {
     std::vector<std::string> lines;
     const auto entries = matching_commands();
     if (entries.empty()) return lines;
 
     const size_t selected = clamp_selection(menu_index_, entries.size());
-    const auto window = selection_window(entries.size(), selected, kMenuMaxLines);
+    const auto window =
+        selection_window(entries.size(), selected, std::min(max_rows, kMenuMaxLines));
 
     size_t max_name = 0;
     for (size_t i = window.offset; i < window.offset + window.visible; ++i)
@@ -147,15 +149,17 @@ std::vector<std::string> Repl::command_menu_lines() const
         line += entries[i].name;
         line.append(max_name - entries[i].name.size() + 2, ' ');
         line += entries[i].description;
+        line = terminal::clip_line(line, terminal_cols_);
         // 反显选中行（终端不支持时也只是没有高亮，不影响可读性）
         if (active) line = "\033[7m" + line + "\033[0m";
         lines.push_back(std::move(line));
     }
 
     const size_t hidden = entries.size() - window.visible;
-    if (hidden > 0)
+    if (hidden > 0 && lines.size() < max_rows)
     {
-        lines.push_back("  ... (+" + std::to_string(hidden) + " more)");
+        lines.push_back(
+            terminal::clip_line("  ... (+" + std::to_string(hidden) + " more)", terminal_cols_));
     }
     return lines;
 }
@@ -484,25 +488,27 @@ std::string Repl::help_text()
     out += "\n用户模板：~/.pi-cpp/templates/<name>.md → /<name> 参数\n";
     out += "输入：Enter=提交  Shift+Enter/Ctrl+J/Option+Enter=换行\n";
     out += "      （Shift+Enter 需终端支持 CSI-u/kitty 键盘协议：iTerm2/kitty/WezTerm）\n";
-    out += "流式中：Enter=steer Esc=abort Ctrl+C=退出（确认）Ctrl+P=切模型 Ctrl+L=重绘\n";
+    out +=
+        "空闲时 Ctrl+P 切模型，Ctrl+L 重绘。回复中可继续输入，Enter 排队发送，"
+        "Esc 中止，Ctrl+C 退出（确认）\n";
     return out;
 }
 
 // ---------- 选择器（模型 / thinking 共用） ----------
 
-std::vector<std::string> Repl::picker_lines() const
+std::vector<std::string> Repl::picker_lines(size_t max_rows) const
 {
     std::vector<std::string> lines;
     const size_t total = picker_items_.size();
     if (total == 0) return lines;
 
     const size_t selected = clamp_selection(picker_index_, total);
-    const auto window = selection_window(total, selected, kMenuMaxLines);
+    if (max_rows > 1) lines.push_back(terminal::clip_line(picker_title_, terminal_cols_));
+    const auto window =
+        selection_window(total, selected, std::min(max_rows - lines.size(), kMenuMaxLines));
     const std::string current = picker_kind_ == PickerKind::Model
                                     ? session_.model().id
                                     : to_string(session_.thinking_level());
-
-    lines.push_back(picker_title_);
 
     for (size_t i = window.offset; i < window.offset + window.visible; ++i)
     {
@@ -519,12 +525,17 @@ std::vector<std::string> Repl::picker_lines() const
                 line += "  (" + info->name + ")";
             }
         }
+        line = terminal::clip_line(line, terminal_cols_);
         // 反显选中行（终端不支持时也只是没有高亮）
         if (active) line = "\033[7m" + line + "\033[0m";
         lines.push_back(std::move(line));
     }
     const size_t hidden = total - window.visible;
-    if (hidden > 0) lines.push_back("  ... (+" + std::to_string(hidden) + " more)");
+    if (hidden > 0 && lines.size() < max_rows)
+    {
+        lines.push_back(
+            terminal::clip_line("  ... (+" + std::to_string(hidden) + " more)", terminal_cols_));
+    }
     return lines;
 }
 
@@ -580,7 +591,9 @@ void Repl::open_model_picker()
     while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
 
     // /models 是同步请求（最长 10s），先给出提示；完成后擦掉该提示再渲染选择器。
-    std::cout << "正在获取模型列表（GET " << endpoint << "/models）…" << std::flush;
+    std::cout << terminal::clip_line("正在获取模型列表（GET " + endpoint + "/models）…",
+                                     terminal_cols_)
+              << std::flush;
     const bool remote_ok = load_remote_models(true);
     std::cout << "\r\033[2K" << std::flush;
 
@@ -616,7 +629,7 @@ void Repl::close_picker(const std::string& message)
     picker_active_ = false;
     picker_items_.clear();
     picker_title_.clear();
-    print_above_prompt(message);
+    std::cout << message << std::endl;
 }
 
 void Repl::apply_picker_selection()
@@ -631,7 +644,8 @@ void Repl::apply_picker_selection()
     picker_active_ = false;
     picker_items_.clear();
     picker_title_.clear();
-    print_above_prompt(kind == PickerKind::Thinking ? apply_thinking(item) : apply_model(item));
+    std::cout << (kind == PickerKind::Thinking ? apply_thinking(item) : apply_model(item))
+              << std::endl;
 }
 
 std::string Repl::apply_model(const std::string& model_id)
@@ -675,7 +689,7 @@ void Repl::cycle_model()
     std::vector<std::string> ids = available_model_ids();
     if (ids.empty())
     {
-        std::cout << "\r\n没有可用模型（/model 查看）" << std::endl;
+        std::cout << "没有可用模型（/model 查看）" << std::endl;
         return;
     }
     const std::string current = session_.model().id;
@@ -683,7 +697,7 @@ void Repl::cycle_model()
     const size_t next =
         it == ids.end() ? 0
                         : (static_cast<size_t>(std::distance(ids.begin(), it)) + 1) % ids.size();
-    std::cout << "\r\n" << apply_model(ids[next]) << std::endl;
+    std::cout << apply_model(ids[next]) << std::endl;
 }
 
 }  // namespace pi

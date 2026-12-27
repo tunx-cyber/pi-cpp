@@ -37,7 +37,7 @@ struct CommandEntry
  *   Shift+Enter 依赖终端的 CSI-u/kitty 键盘协议（iTerm2/kitty/WezTerm 支持，
  *   macOS Terminal.app 不支持，请用 Ctrl+J 或 Option+Enter）；
  * - 菜单未打开时上/下方向键为历史，左/右移动光标，Backspace 按 UTF-8 字符删除。
- * 流式中：Enter=steer、Esc=abort、Ctrl+C=退出（确认）、Ctrl+P=切模型、Ctrl+L=重绘。
+ * 流式中可继续编辑，Enter=steer、Esc=abort、Ctrl+C=退出（确认）、Ctrl+L=重绘。
  */
 class Repl
 {
@@ -91,11 +91,12 @@ class Repl
 
     // ---------- 渲染 ----------
 
-    void draw_prompt();
-    /** 清除上一次 draw_prompt 渲染的区域（提示行 + 多行输入 + 菜单/选择器），光标回到顶部行首。 */
-    void clear_rendered_area();
-    /** 在当前提示区打印一行文本（先清掉菜单/选择器，避免覆盖）。 */
-    void print_above_prompt(const std::string& text);
+    /** 保存输出光标，等待按键期间把光标放到底部输入区。 */
+    void draw_prompt(bool redraw = true);
+    /** 恢复上方的输出光标，并检查窗口尺寸。 */
+    void focus_output();
+    void reset_scroll_region();
+    void print_delta(const std::string& text);
     void print_tool_start(const UiEvent& event);
     void print_tool_end(const UiEvent& event);
     void print_banner();
@@ -110,7 +111,7 @@ class Repl
     bool command_menu_active() const;
     std::vector<CommandEntry> matching_commands() const;
     /** 渲染菜单行（含选中高亮与滚动窗口）。 */
-    std::vector<std::string> command_menu_lines() const;
+    std::vector<std::string> command_menu_lines(size_t max_rows) const;
     void move_menu_selection(int delta);
     /** 把当前选中的菜单项写入输入缓冲区（不提交）。 */
     void accept_menu_selection();
@@ -125,7 +126,7 @@ class Repl
         Thinking,
     };
 
-    std::vector<std::string> picker_lines() const;
+    std::vector<std::string> picker_lines(size_t max_rows) const;
     void handle_picker_key(const terminal::KeyEvent& key);
     void open_model_picker();
     void open_thinking_picker();
@@ -159,10 +160,13 @@ class Repl
     bool raw_mode_ = false;
     bool quit_requested_ = false;
     struct termios original_termios_;  // 进入 raw mode 前的终端设置，退出时完整恢复
-    int rendered_lines_ = 1;  // draw_prompt 上次渲染的总行数（提示 + 多行输入 + 菜单）
-    int rendered_extra_lines_ = 0;  // 其中输入区下方（菜单/选择器）占用的行数
-    int rendered_cursor_row_ = 0;  // 上次渲染时光标所在行（0 基，用于回到提示行首）
-    size_t menu_index_ = 0;        // 命令菜单选中项（matching_commands 下标）
+    size_t terminal_rows_ = 0;
+    size_t terminal_cols_ = 0;
+    size_t output_rows_ = 0;  // 顶部滚动区高度，余下的行留给菜单和输入
+    size_t delta_col_ = 0;
+    std::vector<size_t> rows_above_cursor_;  // 编辑区内光标上方各行的列数（缩放后重排用）
+    size_t input_col_ = 0;
+    size_t menu_index_ = 0;  // 命令菜单选中项（matching_commands 下标）
     std::vector<CommandEntry> template_commands_;  // 用户模板命令（键入 / 时刷新）
 
     // 选择器状态（/model、/thinking 无参数时打开）

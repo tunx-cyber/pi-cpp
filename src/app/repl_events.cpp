@@ -143,21 +143,24 @@ void Repl::drain_events()
         switch (event.type)
         {
             case UiEvent::Type::Delta:
-                std::cout << event.text << std::flush;
+                print_delta(event.text);
                 break;
             case UiEvent::Type::ToolStart:
                 print_tool_start(event);
+                delta_col_ = 0;
                 break;
             case UiEvent::Type::ToolEnd:
                 print_tool_end(event);
+                delta_col_ = 0;
                 break;
             case UiEvent::Type::RunEnd:
                 if (worker_.joinable()) worker_.join();
                 streaming_ = false;
+                if (delta_col_ != 0) std::cout << "\r\n";
+                delta_col_ = 0;
                 if (prompt_run_ && session_.last_turn_usage().totalTokens > 0)
                 {
-                    std::cout << "\r\n"
-                              << format_usage_line(session_.last_turn_usage()) << std::endl;
+                    std::cout << format_usage_line(session_.last_turn_usage()) << std::endl;
                 }
                 prompt_run_ = false;
                 print_status();

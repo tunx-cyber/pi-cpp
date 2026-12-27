@@ -16,7 +16,6 @@
 
 namespace pi
 {
-using terminal::count_newlines;
 using terminal::decode_key_event;
 using terminal::KeyEvent;
 using terminal::stdin_has_data;
@@ -59,29 +58,25 @@ int Repl::run()
     enter_raw_mode();
     ScopeExit restore_terminal([this]() noexcept { restore_raw_mode(); });
 
+    focus_output();
+    bool redraw = true;
     while (!quit_requested_)
     {
-        // 流式中不重绘提示符：否则 ^[[2K 擦行会抹掉刚输出的流式文本
-        if (!streaming_)
-        {
-            draw_prompt();
-        }
-
+        draw_prompt(redraw);
         struct pollfd fds[2];
         fds[0] = {STDIN_FILENO, POLLIN, 0};
         fds[1] = {event_read_.get(), POLLIN, 0};
-        // 定期唤醒以刷新空闲提示符中的本进程内存快照。
+        // 定期刷新内存快照，窗口大小改变时即使没有输入也会重新布局。
         const int ready = poll(fds, 2, 1000);
+        const int poll_error = errno;
+        focus_output();
+        redraw = true;
         if (ready < 0)
         {
-            if (errno == EINTR) continue;
+            if (poll_error == EINTR) continue;
             break;
         }
-        if (ready == 0)
-        {
-            if (!streaming_) draw_prompt();
-            continue;
-        }
+        if (ready == 0) continue;
         if (fds[1].revents & POLLIN)
         {
             char buffer[64];
@@ -89,12 +84,14 @@ int Repl::run()
             {
             }
             drain_events();
-            continue;
+            // 流式增量只改变上方输出，避免每个 token 都重绘输入区。
+            redraw = !streaming_;
         }
         // 终端关闭/失联：poll 会持续返回 POLLHUP，不处理就会 100% CPU 自旋且永不退出。
         const bool stdin_gone = (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
         if (fds[0].revents & POLLIN)
         {
+            redraw = true;
             try
             {
                 handle_input();
@@ -146,7 +143,8 @@ void Repl::restore_raw_mode()
 {
     if (!raw_mode_) return;
     raw_mode_ = false;
-    // 先弹栈退出键盘协议，避免终端停留在 CSI-u 模式下影响后续 shell 输入
+    reset_scroll_region();
+    // 弹栈退出键盘协议，避免终端停留在 CSI-u 模式下影响后续 shell 输入
     std::cout << "\x1b[<u" << std::flush;
     // 恢复进入 raw mode 前的完整终端设置（含 IXON 等自定义项），而不是重建近似值。
     // 注意：不能用 TCSAFLUSH/TCSADRAIN——macOS 上它们会等待 pty 输出队列完全排空，
@@ -168,17 +166,16 @@ void Repl::handle_input()
         {
             case KeyEvent::Type::Esc:
                 request_abort();
-                break;
+                return;
             case KeyEvent::Type::Enter:  // steer：把已输入的行入队（压缩期间忽略）
                 if (prompt_run_ && !line_buffer_.empty())
                 {
                     session_.steer(Message::user(line_buffer_));
                     line_buffer_.clear();
                     cursor_ = 0;
-                    rendered_lines_ = 1;
-                    rendered_cursor_row_ = 0;
+                    history_index_ = -1;
                 }
-                break;
+                return;
             case KeyEvent::Type::CtrlC:
             {
                 std::cout << "\r\n(退出确认：再按 Ctrl+C 退出，其他键取消)" << std::endl;
@@ -199,12 +196,15 @@ void Repl::handle_input()
                 {
                     std::cout << "(已取消)" << std::endl;
                 }
-                break;
+                delta_col_ = 0;
+                return;
             }
+            case KeyEvent::Type::CtrlP:
+            case KeyEvent::Type::Tab:
+                return;
             default:
-                break;
+                break;  // 回复过程中仍可编辑下一条消息
         }
-        return;
     }
 
     // 模型选择器优先接管方向键/Enter/Esc（不进入行编辑）
@@ -220,10 +220,10 @@ void Repl::handle_input()
             quit_requested_ = true;
             break;
         case KeyEvent::Type::Left:
-            if (cursor_ > 0) --cursor_;
+            cursor_ = terminal::previous_character(line_buffer_, cursor_);
             break;
         case KeyEvent::Type::Right:
-            if (cursor_ < line_buffer_.size()) ++cursor_;
+            cursor_ = terminal::next_character(line_buffer_, cursor_);
             break;
         case KeyEvent::Type::Home:
             cursor_ = 0;
@@ -287,9 +287,7 @@ void Repl::handle_input()
             break;
         case KeyEvent::Type::CtrlL:  // 清屏重绘
             std::cout << "\033[2J\033[H";
-            rendered_lines_ = 1;
-            rendered_extra_lines_ = 0;
-            rendered_cursor_row_ = 0;
+            delta_col_ = 0;
             print_banner();
             break;
         case KeyEvent::Type::CtrlP:
@@ -322,36 +320,18 @@ void Repl::erase_char_before_cursor()
     if (cursor_ == 0) return;
     menu_index_ = 0;
     // 按 UTF-8 序列删除，避免删掉半个中文字符
-    size_t start = cursor_ - 1;
-    while (start > 0 && (static_cast<unsigned char>(line_buffer_[start]) & 0xC0) == 0x80)
-    {
-        --start;
-    }
+    const size_t start = terminal::previous_character(line_buffer_, cursor_);
     line_buffer_.erase(start, cursor_ - start);
     cursor_ = start;
 }
 
 void Repl::submit_line()
 {
-    // 输出位置定位到输入区（多行）与命令菜单之下，且保持已输入的文本可见
-    const size_t total_newlines = count_newlines(line_buffer_);
-    const size_t cursor_row = count_newlines(line_buffer_.substr(0, cursor_));
-    const int rows_below_input = static_cast<int>(total_newlines - cursor_row);
-    for (int i = 0; i < rows_below_input; ++i) std::cout << "\r\n";
-    // 跳过菜单/选择器占用的行（使用上次实际渲染的行数，含滚动提示行）
-    const int extra_lines = rendered_extra_lines_;
-    for (int i = 0; i < extra_lines; ++i) std::cout << "\r\n\033[2K";
-    if (extra_lines > 0) std::cout << "\033[" << extra_lines << "A";
-    std::cout << "\r\n";
-
     std::string line = line_buffer_;
     line_buffer_.clear();
     cursor_ = 0;
     history_index_ = -1;
     menu_index_ = 0;
-    rendered_lines_ = 1;
-    rendered_extra_lines_ = 0;
-    rendered_cursor_row_ = 0;
 
     // 去掉首尾空白：纯空白行既不进历史，也不发一次空请求。
     const size_t first = line.find_first_not_of(" \t");
@@ -360,6 +340,11 @@ void Repl::submit_line()
         return;
     }
     line = line.substr(first, line.find_last_not_of(" \t") - first + 1);
+
+    // 收起菜单与多行编辑区，先把已提交的消息写进上方的滚动区。
+    draw_prompt();
+    focus_output();
+    std::cout << styled(theme_, theme_.prompt, "pi> ") << line << std::endl;
 
     // 记入历史（跳过连续重复）
     if (history_.empty() || history_.back() != line)
@@ -384,6 +369,7 @@ void Repl::submit_line()
 void Repl::request_abort()
 {
     std::cout << "\r\n(aborting...)" << std::endl;
+    delta_col_ = 0;
     session_.abort();
 }
 

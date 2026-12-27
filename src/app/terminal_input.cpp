@@ -61,13 +61,38 @@ bool is_wide_codepoint(uint32_t cp)
            (cp >= 0x20000 && cp <= 0x3FFFD);    // CJK 扩展 B+
 }
 
+size_t next_character(std::string_view text, size_t cursor)
+{
+    if (cursor < text.size()) ++cursor;
+    while (cursor < text.size() && (static_cast<unsigned char>(text[cursor]) & 0xC0) == 0x80)
+        ++cursor;
+    return cursor;
+}
+
+size_t previous_character(std::string_view text, size_t cursor)
+{
+    if (cursor > 0) --cursor;
+    while (cursor > 0 && (static_cast<unsigned char>(text[cursor]) & 0xC0) == 0x80) --cursor;
+    return cursor;
+}
+
 /** 字符串的终端显示宽度（宽字符计 2 列），用于多行光标定位。 */
-size_t display_width(const std::string& text)
+size_t display_width(std::string_view text)
 {
     size_t width = 0;
     for (size_t i = 0; i < text.size();)
     {
         const unsigned char c = static_cast<unsigned char>(text[i]);
+        // 提示符主题色和菜单反显的 SGR 序列不占显示列。
+        if (c == 0x1B && text.substr(i, 2) == "\033[")
+        {
+            const size_t end = text.find_first_not_of("0123456789;", i + 2);
+            if (end != std::string_view::npos && text[end] == 'm')
+            {
+                i = end + 1;
+                continue;
+            }
+        }
         if (c < 0x80)
         {
             width += 1;
@@ -90,6 +115,26 @@ size_t display_width(const std::string& text)
         i += extra + 1;
     }
     return width;
+}
+
+/** 菜单每项只占一行，截断时保留完整的 UTF-8 字符。 */
+std::string clip_line(std::string_view text, size_t columns)
+{
+    std::string line;
+    for (size_t i = 0; i < text.size();)
+    {
+        const size_t end = next_character(text, i);
+        const auto ch = text.substr(i, end - i);
+        const size_t width = display_width(ch);
+        if (width > columns) break;
+        columns -= width;
+        if (static_cast<unsigned char>(text[i]) < 0x20)
+            line += ' ';
+        else
+            line += ch;
+        i = end;
+    }
+    return line;
 }
 
 size_t count_newlines(const std::string& text)

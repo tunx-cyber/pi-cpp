@@ -93,9 +93,10 @@ REPL 命令：`/help /model /thinking /compact /clear /new /resume /sessions /im
 - 启动默认**新会话**；`--resume [id]` 或 `/resume` 恢复历史，恢复后会回放完整对话
 - 主题：`PI_THEME=default|mono`（或 `NO_COLOR=1` 强制无颜色）
 
+- 交互模式下，输入区固定在终端底部。回复和工具输出在上方滚动，多行输入向上展开。
 - 输入 `/` 唤起命令菜单（实时过滤）：`↑`/`↓` 选择、`Tab` 补全、`Enter` 执行
 - 输入：`Enter`=提交，`Shift+Enter`/`Ctrl+J`/`Option+Enter`=换行（多行输入；Shift+Enter 需终端支持 CSI-u/kitty 键盘协议：iTerm2/kitty/WezTerm）
-- 流式中：`Enter`=steer（排队下一句）、`Esc`=abort、`Ctrl+C`=退出（确认）、`Ctrl+P`=切模型、`Ctrl+L`=重绘
+- 回复过程中可以继续编辑下一条消息。按 `Enter` 排队发送，按 `Esc` 中止当前回复，按 `Ctrl+C` 确认退出，按 `Ctrl+L` 重绘。
 - 编码工具默认启用：read / bash / edit / write / grep / find / ls / web_fetch / web_search + subagent（子 agent 嵌套），`/tools` 可重新加载。web_search 走 DeepSeek Anthropic 兼容 Messages API 的联网工具（服务端声明 `deepseek_web_search`，关闭思考 = 普通联网搜索，由服务端检索并返回 `web_search_tool_result`），密钥配置见上表。**注意：bash 工具无人工确认审批**，agent 会自主执行 shell 命令，仅建议个人终端使用
 - skills：`~/.pi-cpp/skills/**/SKILL.md` 启动时加载并写入 system prompt（模型按 location 自行读取）；`/skills` 查看清单
 - 会话保存在 `~/.pi-cpp/agent/sessions/<cwd>/<ts>_<id>.jsonl`（pi 兼容 version-3 格式），重启后 `/resume` 恢复

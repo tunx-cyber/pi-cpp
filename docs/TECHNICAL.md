@@ -288,9 +288,10 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 
 - termios raw mode（进入前保存完整终端设置，退出时原样恢复，不重建近似值；退出用 TCSANOW——macOS 上 TCSAFLUSH/TCSADRAIN 会等待 pty 输出队列排空，主端无读者时永久阻塞在 ioctl），`poll(stdin, event_pipe)` 双路循环；worker 线程跑 `AgentSession::prompt`，事件经 mutex 队列 + pipe 单字节通知送达 UI 线程渲染（UI 线程独占终端写入）。
 - **键盘协议**：进入 raw mode 时发送 `CSI > 1 u` 启用 CSI-u/kitty 键盘协议（iTerm2/kitty/WezTerm 支持；不支持的终端忽略并继续发传统字节流），退出时 `CSI < u` 弹栈。按键统一经 `decode_key_event` 解码为 KeyEvent：兼容传统字节（CR/LF、BS、ESC [ 序列）与 CSI-u（`<codepoint>[;<modifiers>]u`）；Ctrl+C 等修饰键在两种编码下都映射一致。Shift+Enter（`13;1u`/`13;2u`）、Ctrl+J（`106;4u`）、Option+Enter（`ESC CR`）三种编码都映射为换行。
-- **命令菜单**：缓冲区首个字符为 `/` 时实时渲染匹配命令（内建命令表 + 用户模板，`builtin_command_entries()` 单一来源，与 /help 共用）；↑/↓ 移动高亮（历史键只在菜单未打开时生效）、Tab 把高亮项补全进输入区、Enter 执行高亮项；反显高亮，滚动窗口逻辑与模型选择器共用 `pi/app/selection.h`（`clamp_selection` / `selection_window`），最多显示 8 条 + `... (+N more)`。
-- **模型选择器**：`/model` 无参数时同步请求 `GET /models`（先打印「正在获取模型列表」，完成后擦除该行），随后在输入区下方渲染列表：↑/↓ 选择、Enter 确认、Esc/Ctrl+C 取消；`*` 标记当前模型，选中行反显；请求失败/列表为空时提示原因并建议 `/model <id>`。选择器打开时其它按键被忽略，避免误改输入缓冲区。
-- **多行输入**：Shift+Enter/Ctrl+J/Option+Enter 插入 `\n`；渲染与光标定位按「行 + 显示宽度」计算（`display_width` 近似 wcwidth，中文/全角/emoji 计 2 列，无 locale 依赖）；提交时保持输入区可见、输出从输入区与菜单之下开始。
+- **底部输入区**使用 `TIOCGWINSZ` 读取窗口尺寸，按编辑行和菜单的实际高度预留底部空间。ANSI 滚动区域（DECSTBM）将已提交的消息、流式回复、工具输出和状态栏限制在上方。等待输入时保存输出光标并定位到编辑位置，处理事件前恢复输出光标。窗口缩放后重新布局，退出时恢复全屏滚动。
+- 空闲时输入 `/`，**命令菜单**在输入区上方实时列出匹配的内建命令和用户模板。内建命令与 `/help` 共用 `builtin_command_entries()`。↑/↓ 移动高亮，Tab 补全，Enter 执行。菜单和模型选择器共用 `pi/app/selection.h` 的滚动逻辑，最多显示 8 条，空间允许时提示剩余数量。
+- 输入不带参数的 `/model` 时，REPL 同步请求 `GET /models`，临时显示获取进度，完成后在输入区上方打开**模型选择器**。↑/↓ 移动高亮，Enter 确认，Esc 或 Ctrl+C 取消，其他按键不修改输入。`*` 标记当前模型。请求失败或列表为空时，REPL 提示原因并建议使用 `/model <id>`。
+- **多行输入**可通过 Shift+Enter、Ctrl+J 或 Option+Enter 插入换行。长行按显示宽度自动折行，中文和全角字符按两列计算。输入区向上扩展，空间不足时优先显示光标所在行。
 - 行编辑：逐字符回显、Backspace（按 UTF-8 序列删除）、左右方向键、Home/End、Ctrl+L 重绘；Esc 序列后续字节带超时读取（裸按 Esc 不再挂起 UI）。
 - 流式快捷键：Enter=steer（整行入队）、Esc=abort、Ctrl+C=退出（二次确认，流式中始终生效）。
 - **Ctrl+C 退出路径**：abort → kill 子进程组 → **先恢复终端再 join worker**。worker 尚未收尾时提示「等待运行中的任务结束，Ctrl+C 可立即退出」——终端已回到 cooked 模式，此后的 Ctrl+C 以 SIGINT 直接终止进程，不会被卡在 raw mode（raw mode 下 ISIG 关闭，Ctrl+C 是死键）。
@@ -378,7 +379,7 @@ stb_image 解码（强制 RGBA）→ 最长边 >2000px 时 stb_image_resize2 等
 1. **单 provider**：仅 OpenAI-completions wire（deepseek 端点），无 OAuth/浏览器代理/多 provider/图片生成。
 2. **内置 OpenAI 客户端**（`src/ai/openai_mini.cpp`）使用 `net::HttpClient` 和 `SseParser`，通过请求与消息的 `extra` 字段传递 DeepSeek 的推理参数。
 3. **AgentHarness 裁剪**：无完整事件 hook 系统（before_agent_start/before_provider_request 等），保留消息持久化 + 手动压缩 + 模型/thinking 恢复。
-4. REPL 支持命令菜单、Tab 补全和进程内输入历史。流式输出期间只处理控制按键。
+4. REPL 支持命令菜单、Tab 补全和进程内输入历史。流式回复期间可以编辑草稿并按 Enter 排队发送。命令菜单和模型切换仅在空闲时可用。
 5. **compaction 简化**：只有手动压缩；split-turn 的 turn-prefix 摘要复用主摘要生成函数；无 branch summarization。
 6. **skills 忽略文件**：不实现 .gitignore 匹配（目录遍历固定排除 .git/build/node_modules）。
 7. **bash 工具**：POSIX `/bin/sh`，无伪终端/交互式命令支持；支持 `options.env` 环境覆盖。**无人工确认审批**（pi 的审批流未移植）：agent 自主执行任意 shell 命令（cwd 限定在 workspace 内，但命令内容不受限），仅建议个人终端使用。
@@ -449,5 +450,5 @@ Linux 上若 TSan 在启动时报 `unexpected memory mapping`，可用
 - REPL 命令错误显示在终端，运行作用域保证恢复终端设置；非交互入口捕获异常并以非零状态退出。
 - `terminal_input.cpp` 解码按键，`repl_commands.cpp` 负责命令，`repl_events.cpp` 和 `repl_render.cpp` 分别处理事件与显示。
 
-PTY 冒烟覆盖菜单（↑/↓ 选择 + Tab 补全）、`/model` 选择器、Shift+Enter、Ctrl+J、Ctrl+C 退出与终端设置恢复。
+PTY 冒烟覆盖菜单（↑/↓ 选择 + Tab 补全）、`/model` 选择器、Shift+Enter、Ctrl+J、底部输入区、窗口缩放、回复期间的中文编辑、Ctrl+C 退出与终端设置恢复。
 macOS 构建与检查由 CI 执行，本地未运行。
