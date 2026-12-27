@@ -661,6 +661,7 @@ void Repl::request_models(ModelAction action, std::string model_id)
 void Repl::handle_models_loaded(const RemoteModelList& list)
 {
     const auto action = std::exchange(model_action_, ModelAction::Discover);
+    const bool send = std::exchange(send_when_ready_, false);
     remote_models_loaded_ = true;
     remote_model_ids_.clear();
     for (const auto& model : list.models) remote_model_ids_.push_back(model.id);
@@ -707,6 +708,7 @@ void Repl::handle_models_loaded(const RemoteModelList& list)
                 open_model_picker();
         }
     }
+    if (send && !session_.model().id.empty()) submit_line();
 }
 
 void Repl::cycle_model()

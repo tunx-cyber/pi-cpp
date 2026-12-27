@@ -154,6 +154,23 @@ def check_interaction(expect, resize, server):
     expect(row_at(10) + "中")
 
 
+def check_discovery(expect, resize, server):
+    # The server cannot reply until the input and command loop are responsive.
+    expect("pi> ")
+    assert server.fetch_started.wait(3)
+    expect("Memory:", b"/memory\r")
+    expect("正在获取模型，请稍后重试", b"/compact\r")
+    expect("模型就绪后自动发送", b"startup-test\r")
+    expect("已取消自动发送", b"\x1b")
+    expect("pi> startup-test")
+    expect("模型就绪后自动发送", b"\r")
+    server.allow_models.set()
+    expect("模型：model-first")
+    expect("used-model-first")
+    expect("[model=model-first]")
+    expect("model → model-second", b"\x10")  # Ctrl+P reuses the startup response.
+
+
 def check_shared_request(expect, resize, server):
     expect("pi> ")
     assert server.fetch_started.wait(3)
@@ -178,6 +195,14 @@ def check_resume(expect, resize, server):
     expect("pi> ")
 
 
+def check_failed_discovery(expect, resize, server):
+    expect("pi> ")
+    expect("模型就绪后自动发送", b"startup-test\r")
+    server.allow_models.set()
+    expect("无法获取默认模型")
+    expect("pi> startup-test")
+
+
 def check_quit_while_loading(expect, resize, server):
     expect("pi> ")
     assert server.fetch_started.wait(3)
@@ -200,7 +225,7 @@ def test_startup(client, directory, server):
     assert server.model_requests == 2  # Two explicit /model invocations only.
 
     server.model_data = b'{"data":[{"id":"non-chat-asr"},{"id":"model-first"},{"id":"model-second"}]}'
-    for check in (check_shared_request, check_override):
+    for check in (check_discovery, check_shared_request, check_override):
         server.fetch_started.clear()
         server.allow_models.clear()
         before = server.model_requests
@@ -211,6 +236,9 @@ def test_startup(client, directory, server):
     run_repl(client, directory, server, check_resume, args=("--resume",))
     assert server.model_requests == before
 
+    server.model_data = b'{"data":[]}'
+    server.allow_models.clear()
+    run_repl(client, directory, server, check_failed_discovery)
     server.fetch_started.clear()
     server.allow_models.clear()
     run_repl(client, directory, server, check_quit_while_loading)

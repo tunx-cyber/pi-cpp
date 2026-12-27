@@ -166,6 +166,15 @@ void Repl::handle_input()
     const KeyEvent key = decode_key_event();
     if (key.type == KeyEvent::Type::None) return;
 
+    // 等待默认模型时，草稿仍留在输入框。编辑后需要重新确认，避免误发修改后的内容。
+    if (send_when_ready_)
+    {
+        if (key.type == KeyEvent::Type::Enter) return;
+        send_when_ready_ = false;
+        std::cout << "已取消自动发送，输入已保留" << std::endl;
+        if (key.type == KeyEvent::Type::Esc) return;
+    }
+
     if (streaming_)
     {
         switch (key.type)
@@ -340,6 +349,16 @@ void Repl::erase_char_before_cursor()
 void Repl::submit_line()
 {
     const size_t first = line_buffer_.find_first_not_of(" \t");
+    if (first != std::string::npos && line_buffer_[first] != '/' && model_worker_.joinable() &&
+        (session_.model().id.empty() || model_action_ == ModelAction::Verify ||
+         model_action_ == ModelAction::Cycle))
+    {
+        if (model_action_ == ModelAction::Pick) model_action_ = ModelAction::Discover;
+        send_when_ready_ = true;
+        std::cout << "模型就绪后自动发送，Esc 取消" << std::endl;
+        return;
+    }
+
     // 新命令或新一轮对话取代尚未完成的选择操作。
     model_action_ = ModelAction::Discover;
     std::string line = line_buffer_;

@@ -191,6 +191,7 @@ class Repl
     std::shared_ptr<std::atomic<bool>> model_abort_ = std::make_shared<std::atomic<bool>>(false);
     ModelAction model_action_ = ModelAction::Discover;
     std::string requested_model_id_;
+    bool send_when_ready_ = false;
     std::vector<std::string> remote_model_ids_;
     bool remote_models_loaded_ = false;
 
