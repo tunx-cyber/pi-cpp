@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -51,12 +53,15 @@ class AgentSession
      * - 端点不可用 → 沿用已配置模型，只有连一个模型都没有时才失败。
      */
     bool ensure_model(std::string* errorOut = nullptr, std::string* noticeOut = nullptr);
+    /** 使用已获取的列表执行相同的模型选择逻辑，不再发起网络请求。 */
+    bool select_model_from_list(const RemoteModelList& list, std::string* errorOut = nullptr,
+                                std::string* noticeOut = nullptr);
     /** 切换 thinking（只影响本次会话，切换记录写进会话 JSONL）。 */
     void set_thinking(ThinkingLevel level);
     bool compact(std::string* errorOut = nullptr);
 
     /** 通过 OpenAI 兼容端点 `GET {baseUrl}/models` 获取可用模型（不缓存、不抛异常）。 */
-    RemoteModelList list_models() const;
+    RemoteModelList list_models(std::shared_ptr<std::atomic<bool>> abort = {}) const;
 
     std::vector<SessionMetadata> list_sessions() const;
 

@@ -110,7 +110,12 @@ std::optional<ModelInfo> AgentSession::resolve_model() const
 
 bool AgentSession::ensure_model(std::string* errorOut, std::string* noticeOut)
 {
-    const auto list = list_models();
+    return select_model_from_list(list_models(), errorOut, noticeOut);
+}
+
+bool AgentSession::select_model_from_list(const RemoteModelList& list, std::string* errorOut,
+                                          std::string* noticeOut)
+{
     const std::string configured = harness_.model().id;
 
     if (!list.error.empty())
@@ -325,9 +330,10 @@ void AgentSession::set_thinking(ThinkingLevel level)
 
 bool AgentSession::compact(std::string* errorOut) { return harness_.compact(errorOut); }
 
-RemoteModelList AgentSession::list_models() const
+RemoteModelList AgentSession::list_models(std::shared_ptr<std::atomic<bool>> abort) const
 {
-    return list_remote_models(settings_.baseUrl, settings_.apiKey);
+    return list_remote_models(settings_.baseUrl, settings_.apiKey, kModelListTimeout,
+                              std::move(abort));
 }
 
 std::vector<SessionMetadata> AgentSession::list_sessions() const
