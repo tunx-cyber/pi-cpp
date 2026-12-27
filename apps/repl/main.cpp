@@ -100,15 +100,13 @@ int run_app(int argc, char** argv)
         pi::Settings settings = pi::Settings::load();
         pi::AgentSession session(settings, cwd);
         if (!open_session(session)) return 1;
-        // 未显式配置模型时，默认模型由端点 GET /models 返回的第一个模型确定。
+        // 一次性调用仅在配置和恢复的会话都没有模型时等待自动选择。
         std::string model_error;
-        std::string model_notice;
-        if (!session.ensure_model(&model_error, &model_notice))
+        if (session.model().id.empty() && !session.ensure_model(&model_error))
         {
             std::cerr << "无法确定模型：" << model_error << std::endl;
             return 1;
         }
-        if (!model_notice.empty()) std::cerr << model_notice << std::endl;
         session.load_coding_tools();
 
         // 流式输出到 stdout，结束打印 usage

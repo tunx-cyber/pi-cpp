@@ -33,11 +33,16 @@ class Endpoint(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        self.server.model_requests += 1
         self.reply(self.server.model_data, "application/json")
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         last = request["messages"][-1]
+        if last["content"] == "startup-test":
+            delta = {"content": "used-" + request["model"]}
+            self.reply(sse_frame(delta, "stop") + b"data: [DONE]\n\n", "text/event-stream")
+            return
         if request["model"] != "model-second":
             self.send_error(400, "Wrong model")
             return
@@ -147,12 +152,20 @@ def test_startup(client, directory, server):
     (directory / "CMakeLists.txt").touch()
     (directory / "note.txt").write_text("local note\n", encoding="utf-8")
 
+    # An explicit model is authoritative, even if it isn't in the remote list.
+    result = subprocess.run([client, "startup-test"], cwd=directory,
+                            env=client_env(directory, server, "configured"),
+                            capture_output=True, text=True, timeout=5, check=True)
+    assert "used-configured" in result.stdout
+    assert server.model_requests == 0
+
     run_repl(client, directory, server, check_interaction, "model-first")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="pi-repl-") as tmp, HTTPServer(("127.0.0.1", 0), Endpoint) as server:
         server.continue_reply = threading.Event()
+        server.model_requests = 0
         server.model_data = b'{"data":[{"id":"model-first"},{"id":"model-second"}]}'
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
